@@ -448,3 +448,16 @@ test('coin recognition rejects truncated prefixes, including when the comma is u
   assert.equal(suggestOutlinedCoins(coinMask('247'), digits, 90), null);
   assert.equal(suggestOutlinedCoins(coinMask('47'), digits, 90), '47');
 });
+
+test('coin recognition rejects a digit left of a valid four- or five-digit suffix', () => {
+  const examples = ['123', '456', '789', '90', '5,678'].flatMap(text => trainOutlinedCoins(coinMask(text), text));
+  const pack = addOutlinedCoins(emptyOutlineCoins(), examples);
+  assert.equal(suggestOutlinedCoins(coinMask('2,345'), pack, 65), '2,345');
+  assert.equal(suggestOutlinedCoins(coinMask('12,345'), pack, 65), null);
+  assert.equal(suggestOutlinedCoins(coinMask('10,988'), pack), '10,988');
+  for (const value of ['110,988', '112,345', '234,567', '1,112,345']) {
+    for (const [dx, dy] of [[0, 0], [-2, 2], [2, -2]]) {
+      assert.equal(suggestOutlinedCoins(coinMask(value, dx, dy), pack), null, value);
+    }
+  }
+});

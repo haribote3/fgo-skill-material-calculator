@@ -263,6 +263,103 @@ try:
         imported=json.loads(d.value.path().read_text());assert next(x for x in imported['resources'] if x['id']=='90002')['owned']==0
         page.goto(origin+'/dist/lab.html')
         print('PASS independent planner, materials/coins/QP, unknown stock, local persistence and duplicate individuals')
+
+        # Exercise all replacements with an empty roster and no catalog in the editor.
+        planner_url=origin+'/dist/planner.html'
+        page.goto(planner_url)
+        page.locator('#demoPlanner').click()
+        page.locator('#ownedQp').fill('9876')
+        page.locator('#saveLocal').click()
+        expect(page.locator('#persistenceStatus')).to_have_text('保存しました')
+
+        def saved_planner():
+            return page.evaluate("""async () => {
+                const {openPlannerDb, PLANNER_STORE, PLANNER_ENTRY} = await import('./planner-storage.js');
+                const db = await openPlannerDb();
+                try {
+                    const request = db.transaction(PLANNER_STORE).objectStore(PLANNER_STORE).get(PLANNER_ENTRY);
+                    return await new Promise((resolve, reject) => {
+                        request.onsuccess = () => resolve(request.result);
+                        request.onerror = () => reject(request.error);
+                    });
+                } finally {
+                    db.close();
+                }
+            }""")
+
+        saved=saved_planner()
+        assert saved['plan']['qp']==9876 and len(saved['plan']['individuals'])==1
+        replacements=[
+            ('JSON',lambda:page.locator('#planFile').set_input_files(json_input(empty)),
+             '編集中の育成計画',empty),
+            ('復元',lambda:page.locator('#loadLocal').click(),
+             '保存内容で置き換え',saved['plan']),
+            ('架空データ',lambda:page.locator('#demoPlanner').click(),
+             'サンプルで置き換え',{**saved['plan'],'qp':5000}),
+        ]
+        for label,replace,prompt,after in replacements:
+            for case in [{'qp':12345},{'qp':0},{'stock':{'111':7,'222':0}}]:
+                before={**empty,**case}
+                qp_text=str(case['qp']) if 'qp' in case else ''
+                for accept in [False,True]:
+                    page.goto(planner_url)
+                    expect(page.locator('#demoPlanner')).to_be_enabled()
+                    expect(page.locator('#masterStatus')).to_have_text('マスタ未設定')
+                    expect(page.locator('#individualList article')).to_have_count(0)
+                    if 'qp' in case:
+                        # Leave the typed value in the input field without saving or calculating.
+                        page.locator('#ownedQp').fill(qp_text)
+                    else:
+                        entries=[{'id':key,'count':value,'row':i,'column':0}
+                                 for i,(key,value) in enumerate(case['stock'].items())]
+                        page.locator('#stockPatchFile').set_input_files(json_input({**patch,'entries':entries}))
+                        page.locator('#applyChanges').click()
+                        expect(page.locator('#stockImportStatus')).to_contain_text('2件を反映')
+                    messages=[]
+
+                    def decide_replacement(dialog):
+                        messages.append(dialog.message)
+                        if accept:
+                            dialog.accept()
+                        else:
+                            dialog.dismiss()
+
+                    page.once('dialog',decide_replacement)
+                    try:
+                        replace()
+                        page.locator('main:not([inert])').wait_for()
+                    finally:
+                        page.remove_listener('dialog',decide_replacement)
+                    assert len(messages)==1 and prompt in messages[0],(label,case,messages)
+                    if accept:
+                        assert exported_plan()==after,(label,case)
+                        with page.expect_event('dialog') as undo_dialog:
+                            # Handle the blocking dialog in the event callback.
+                            page.once('dialog',lambda dialog:dialog.accept())
+                            page.locator('#undoImport').click()
+                        assert '戻しますか' in undo_dialog.value.message
+                    expect(page.locator('#ownedQp')).to_have_value(qp_text)
+                    expect(page.locator('#masterStatus')).to_have_text('マスタ未設定')
+                    assert exported_plan()==before and saved_planner()==saved,(label,case,accept)
+
+        # An old plan record can contain stock placeholders with no known quantities.
+        page.goto(planner_url)
+        page.locator('#planFile').set_input_files(json_input({**empty,'stock':{'111':None}}))
+        expect(page.locator('#persistenceStatus')).to_have_text('育成計画を読み込みました')
+        assert exported_plan()=={**empty,'stock':{'111':None}}
+        page.locator('#planFile').set_input_files(json_input(empty))
+        assert exported_plan()==empty
+        page.once('dialog',lambda dialog:dialog.accept())
+        page.locator('#clearLocal').click()
+        expect(page.locator('#persistenceStatus')).to_have_text('保存内容を削除しました')
+        assert saved_planner() is None
+        page.locator('#ownedQp').fill('12345')
+        page.locator('#loadLocal').click()
+        expect(page.locator('#persistenceStatus')).to_have_text('保存データなし')
+        assert exported_plan()=={**empty,'qp':12345}
+        print('PASS all nine planner replacement cases, cancellation, undo, preserved IndexedDB and missing save')
+        page.goto(origin+'/dist/lab.html')
+
         # Item count UI with artificial cards and generated glyphs.
         page.locator('#countLink').click()
         expect(page.locator('h1')).to_have_text('素材所持数認識')

@@ -884,6 +884,8 @@ export function suggestOutlinedCoins(outline: Outline, pack: OutlineCoinPack, le
   const digits = best[0].replace(',', '').length;
   if (digits === 2 && hasDigit(hundreds, 2)) return null;
   if (digits <= 3 && hasDigit(thousands, 4)) return null;
-  if (digits === 4 && hasDigit(thousands - coinAdvance('0'), 4)) return null;
+  // The supported strip ends after five digits. Still check for a sixth digit
+  // beyond the left edge so a longer balance cannot look like a five-digit one.
+  if (digits >= 4 && hasDigit(thousands - (digits - 3) * coinAdvance('0'), 4)) return null;
   return best[0];
 }

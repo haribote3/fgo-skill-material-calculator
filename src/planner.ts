@@ -87,11 +87,20 @@ function showResult(){
   msg('calculationStatus',`${r.requestedSlots===0?'育成目標が未指定です':r.completeForRequestedSlots?'指定された枠の計算完了':'未確定の枠あり：計算可能分のみ（全必要数ではありません）'} / ${r.computedSlots}/${r.requestedSlots}枠 / ${r.allRequiredStockKnown?'所持数入力済み':'所持数に未確認あり'}`);
   msg('calculationDetails',JSON.stringify({issues:r.issues,breakdown:r.breakdown,scope:'指定された通常・アペンド目標のみ。再臨や切替等は含まない。'},null,2));el<HTMLButtonElement>('exportResult').disabled=false;
 }
-function captureStock(){
-  const stock={...plan.stock},qp=numericInput(el<HTMLInputElement>('ownedQp'));
-  for(const input of el('stockInputs').querySelectorAll<HTMLInputElement>('input[data-item-id]'))stock[input.dataset.itemId!]=numericInput(input);
+function planWithCurrentInputs() {
+  const stock = {...plan.stock};
+  const qp = numericInput(el<HTMLInputElement>('ownedQp'));
+  for (const input of el('stockInputs').querySelectorAll<HTMLInputElement>('input[data-item-id]')) {
+    stock[input.dataset.itemId!] = numericInput(input);
+  }
+  return validatePlan({...plan, stock, qp});
+}
+
+function captureStock() {
+  const {stock, qp} = planWithCurrentInputs();
   // Preserve individual object/array identity: existing DOM controls are bound to these arrays.
-  const validated=validatePlan({...plan,stock,qp});plan.stock=validated.stock;plan.qp=validated.qp;
+  plan.stock = stock;
+  plan.qp = qp;
 }
 async function guarded(status:string,fn:()=>Promise<void>){if(busy)return;busy=true;const root=document.querySelector('main')!;root.inert=true;try{await fn();}catch(e){msg(status,String(e));}finally{busy=false;root.inert=false;}}
 async function atlas(){
@@ -111,8 +120,8 @@ function assignmentFields() {
   return [...el('skillAssignments').querySelectorAll<HTMLSelectElement>('select')];
 }
 
-function rememberPlan() {
-  previous = {plan: structuredClone(plan), catalog, batch: pendingSkills,
+function rememberPlan(snapshot = structuredClone(plan)) {
+  previous = {plan: snapshot, catalog, batch: pendingSkills,
     assignments: assignmentFields().map(field => field.value)};
   el('undoImport').hidden = false;
 }
@@ -125,11 +134,12 @@ function clearAssignments() {
 }
 
 function replacePlan(next: Plan, master: Catalog | null, question: string, replaceMaster = false) {
-  captureStock();
-  const hasData = plan.individuals.length || plan.qp !== null || Object.keys(plan.stock).length ||
-    pendingSkills || (replaceMaster && catalog);
+  const current = planWithCurrentInputs();
+  const hasData = current.individuals.length > 0 || current.qp !== null ||
+    Object.values(current.stock).some(count => count !== null) ||
+    pendingSkills !== null || (replaceMaster && catalog !== null);
   if (hasData && !confirm(question)) return false;
-  if (hasData || previous) rememberPlan();
+  if (hasData || previous) rememberPlan(current);
   clearAssignments();
   msg('stockImportStatus', '');
   plan = next;
