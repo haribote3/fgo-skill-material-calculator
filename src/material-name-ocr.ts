@@ -92,18 +92,20 @@ export function combineMaterialNames(iconCandidates: readonly string[], reading:
 }
 
 export async function readMaterialName(worker: Awaited<ReturnType<typeof startMaterialNameOcr>>, preview: string,
-  match: ReturnType<typeof materialNameMatches>, icon?: Feature, shortIconCandidate = false) {
+  match: ReturnType<typeof materialNameMatches>, icon?: Feature,
+  shortIconCandidate = false, singleIconCandidate?: string) {
   const {data} = await worker.recognize(preview);
   const result = match(data.text, data.confidence, icon);
-  if (result.ids.length) return result;
+  if (result.exact || result.ids.length && !singleIconCandidate) return result;
   const query = normalize(data.text);
-  if (shortIconCandidate || (query && Array.from(query).length <= 3)) {
+  if (singleIconCandidate || shortIconCandidate || (query && Array.from(query).length <= 3)) {
     await worker.setParameters({tessedit_pageseg_mode:singleWord});
     try {
       const {data: retry} = await worker.recognize(preview);
       const text = normalize(retry.text);
       const second = match(retry.text, retry.confidence, icon);
-      if (Array.from(text).length === 2 && second.exact && second.ids.length === 1) return second;
+      if (second.exact && second.ids.length === 1 &&
+          (singleIconCandidate ? second.ids[0] === singleIconCandidate : Array.from(text).length === 2)) return second;
     } finally {
       await worker.setParameters({tessedit_pageseg_mode:singleLine});
     }

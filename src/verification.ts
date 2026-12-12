@@ -1051,9 +1051,11 @@ async function readMaterialNames() {
       for (const row of pending) {
         if (!row.suggestedCode && row.namePreview) {
           worker ??= await startMaterialNameOcr('none');
-          const shortIconCandidate = row.materialCandidateIds?.some(id => Array.from(materialNames.get(id) ?? '').length === 2);
-          const text = await readMaterialName(worker, row.namePreview, matchName, row.icon, shortIconCandidate);
-          const {id, candidates} = combineMaterialNames(row.materialCandidateIds ?? [], text);
+          const visual = row.materialCandidateIds ?? [];
+          const shortIconCandidate = visual.some(id => Array.from(materialNames.get(id) ?? '').length === 2);
+          const text = await readMaterialName(worker, row.namePreview, matchName, row.icon,
+            shortIconCandidate, visual.length === 1 ? visual[0] : undefined);
+          const {id, candidates} = combineMaterialNames(visual, text);
           row.suggestedCode = id || undefined;
           row.materialCandidateIds = candidates;
         }

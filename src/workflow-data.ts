@@ -69,7 +69,8 @@ export function atlasFaceCollectionNo(asset: string, people: NamedEntry[]) {
   return collectionNos.length === 1 ? collectionNos[0] : undefined;
 }
 export function newServant(collectionNo: string): Individual {
-  return { individualId: `svt-${collectionNo}`, collectionNo, normal: [1, 1, 1], append: [1, 1, 1, 1, 1], normalTargets: [10, 10, 10], appendTargets: [10, 10, 10, 10, 10] };
+  return { individualId: `svt-${collectionNo}`, collectionNo, normal: [null, null, null],
+    append: [null, null, null, null, null], normalTargets: [10, 10, 10], appendTargets: [10, 10, 10, 10, 10] };
 }
 export function workflowPlan(input: unknown): Plan {
   const plan = validatePlan(input);
@@ -80,8 +81,10 @@ export function workflowPlan(input: unknown): Plan {
     for (const mode of skillModes) {
       const targets = mode === 'normal' ? 'normalTargets' : 'appendTargets';
       record[mode] = person[mode].map((lv, i) => {
-        const level = mode === 'append' ? lv ?? 1 : lv || 1;
-        return current ? Math.max(level, current[mode][i] ?? 1) : level;
+        const level = mode === 'normal' && lv === 0 ? 1 : lv;
+        const previous = current?.[mode][i] ?? null;
+        if (level === null) return previous;
+        return previous === null ? level : Math.max(level, previous);
       });
       record[targets] = person[targets].map((lv, i) => Math.max(lv || 10, current?.[targets][i] || 1));
     }
@@ -116,7 +119,7 @@ export function applySkillReadings(plan: Plan, readings: ReadingValues[]) {
     const observed = highestSkillLevels(batch, mode);
     person[mode] = person[mode].map((level, i) => {
       const read = observed[i];
-      if (read === null) return mode === 'normal' ? level || 1 : level;
+      if (read === null) return mode === 'normal' && level === 0 ? 1 : level;
       const minimum = mode === 'normal' ? 1 : 0;
       const corrected = batch.some(row => row.corrected?.[i] && row.values[i] != null);
       const previous = corrected || mode === 'append' && (level ?? 1) <= 1 ? minimum : level ?? minimum;
@@ -234,7 +237,7 @@ export class AtlasData {
       }
       finally { onProgress?.(++done, ids.length); }
     }));
-    return calculate(catalog, plan);
+    return calculate(catalog, plan, {includeCoins:false});
   }
 }
 export type Result = Awaited<ReturnType<AtlasData['calculate']>>;

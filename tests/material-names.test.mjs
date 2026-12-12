@@ -79,6 +79,16 @@ test('goal class ranks put classes before unknown entries', () => {
     ['剣','弓','騎','裁','月','分','盾',undefined]);
 });
 
+test('single-word OCR only promotes a longer exact name when it agrees with the icon', async () => {
+  const match=materialNameMatches([{id:'11',name:'架空の素材甲'}, {id:'12',name:'架空の素材乙'}]);
+  for (const icon of ['11','12']) {
+    const results=[{text:'未読',confidence:35},{text:'架空の素材甲',confidence:80}];
+    const worker={recognize:async()=>({data:results.shift()}),setParameters:async()=>{}};
+    const reading=await readMaterialName(worker,'crop',match,undefined,false,icon);
+    assert.equal(combineMaterialNames([icon],reading).id,icon==='11'?'11':'');
+  }
+});
+
 test('an exact OCR name can resolve close icon candidates without promoting a disagreement', () => {
   const feature = value => ({hash:'0'.repeat(64), rgb:Array(192).fill(value)});
   const visual = matchMaterialIcon({base:feature(70)}, [

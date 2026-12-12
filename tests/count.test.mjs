@@ -64,6 +64,27 @@ test('background reading keeps a recovered count provisional',()=>{
   suggestReading(unrestricted,learning);
   assert.equal(unrestricted.count,90172);
 });
+test('a weaker full amount prevents a repeated three-digit suffix from being applied',()=>{
+  const learning=emptyLearning();
+  learning.counts=pack();
+  const suffix=extractCountGlyphs(synthetic('247'));
+  const full=extractCountGlyphs(synthetic('1,247'));
+  const weak=structuredClone(full);
+  for(let i=0;i<59;i++) weak[0].pixels[i]=1-weak[0].pixels[i];
+  const candidate=recognizeCount(weak,learning.counts);
+  assert.equal(candidate.candidate,1247);
+  assert.ok(candidate.warnings.length);
+  const row={screen:'items',code:'1',icon:{},count:null,numberOptions:[suffix,suffix,weak]};
+  suggestReading(row,learning);
+  assert.equal(row.count,null);
+  assert.equal(row.countCandidate,undefined);
+  assert.equal(row.countDisagrees,true);
+  suggestReading(row,learning);
+  assert.equal(row.count,null);
+  const clear={screen:'items',code:'1',icon:{},count:null,numberOptions:[suffix,suffix]};
+  suggestReading(clear,learning);
+  assert.equal(clear.count,247);
+});
 test('same templates merge without duplication and never retain arbitrary metadata',()=>{
   const p=pack(),q=mergeTemplates(p,p.templates);assert.equal(p.templates.length,q.templates.length);
   const r=validateTemplates({...p,private:'discard',templates:p.templates.map(x=>({...x,private:'discard'}))});

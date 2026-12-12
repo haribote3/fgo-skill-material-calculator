@@ -73,7 +73,7 @@ let appliedRows = new WeakSet<Reading>();
 let scopeChoice: SkillScope | 'auto' = 'auto', savedScope: SkillScope | undefined, resultScope: SkillScope = 'normal';
 let shortageOnly = false, resultSort: 'material' | 'shortage' = 'material';
 let reviewEpoch = 0, backgroundReview = Promise.resolve(), reviewScheduled = false;
-let servantRefreshPending = false, servantRefreshRunning = false;
+let servantRefreshPending = false, servantRefreshRunning = false, recheckPartialAtlas = false;
 let atlasFaces: Reference[] = [], atlasPeople: NamedEntry[] = [];
 let atlasClasses: Record<string, string> = {};
 let atlasClassIcons: AtlasClassIcon[] = [];
@@ -92,6 +92,7 @@ let selected = '', revision = 0, saving: Promise<void> = Promise.resolve(), calc
 let view = 'import', nextPickerReview = false, manualIndex = 0;
 type ReviewKind = 'servant' | 'normal' | 'append' | 'items';
 let reviewKind: ReviewKind = 'servant';
+let calculationReview: ReviewKind | undefined;
 const reviewChanges = new Map<ReviewKind, {pending: Set<string>; added: Set<string>}>();
 const views = ['import', 'review', 'goals', 'results'];
 const allRows = () => [...captures.values()].flatMap(c => c.rows).filter(r => !excluded.has(r.key));
@@ -179,6 +180,7 @@ function queueReviewEdit(row: Reading) {
           changed ||= target.countCandidate !== reading.countCandidate;
           changed ||= candidates.join() !== (target.materialCandidateIds ?? []).join();
           target.countCandidate = reading.countCandidate;
+          target.countDisagrees = reading.countDisagrees;
           target.glyphs = reading.glyphs;
           target.materialCandidateIds = candidates;
         } else if (target.screen !== 'items' && reading.screen !== 'items') {
@@ -205,6 +207,8 @@ async function refreshLoadedServantNames() {
   if (!servantRefreshPending || servantRefreshRunning || intake) return;
   servantRefreshPending = false;
   servantRefreshRunning = true;
+  const recheckAutomatic = recheckPartialAtlas;
+  recheckPartialAtlas = false;
   renderFaceStatus();
   const epoch = reviewEpoch;
   try {
@@ -214,22 +218,27 @@ async function refreshLoadedServantNames() {
     verifiedLearning = stored;
     const availableRows = allRows().filter(row => row.screen !== 'items' && row.portrait &&
       !row.verified && !row.nameVerified && !appliedRows.has(row) && !excluded.has(row.key));
-    const rows = availableRows.filter(row => !recognizedCode(row));
+    const rows = availableRows.filter(row => !recognizedCode(row) || (recheckAutomatic && !row.code && row.suggestedCode));
     if (!rows.length) return;
     const snapshot = rows.map(smallReading);
-    const classContext = availableRows.filter(row => row.screen !== 'items' && (row.atlasAnchor || row.code) && recognizedCode(row)).map(smallReading);
+    const reviewing = new Set(rows);
+    const classContext = availableRows.filter(row => row.screen !== 'items' && !reviewing.has(row) &&
+      (row.atlasAnchor || row.code) && recognizedCode(row)).map(smallReading);
+    const gallery = atlasFaces;
     const {pending} = await reviewInWorker({
-      learning, verified: verifiedLearning, edits: [], pending: snapshot, servantNamesOnly: true, atlasFaces, atlasFacesPartial, atlasClasses, atlasClassIcons,
+      learning, verified: verifiedLearning, edits: [], pending: snapshot, servantNamesOnly: true,
+      atlasFaces:gallery, atlasFacesPartial, atlasClasses, atlasClassIcons,
       classContext,
     });
-    if (epoch !== reviewEpoch) return;
-    let changed = false;
+    if (epoch !== reviewEpoch || gallery !== atlasFaces) return;
+    let changed = false, identityChanged = false;
     for (const [i, row] of rows.entries()) {
       const previous = snapshot[i], update = pending[i];
       if (row.screen === 'items' || update.screen === 'items' || previous.screen === 'items' ||
           row.verified || row.nameVerified || appliedRows.has(row) || excluded.has(row.key)) continue;
       if (row.code !== previous.code || row.suggestedCode !== previous.suggestedCode ||
           (row.candidateIds ?? []).join() !== (previous.candidateIds ?? []).join()) continue;
+      identityChanged ||= recognizedCode(row) !== recognizedCode(update);
       changed ||= row.code !== update.code || row.suggestedCode !== update.suggestedCode ||
         (row.candidateIds ?? []).join() !== (update.candidateIds ?? []).join();
       row.code = update.code;
@@ -239,6 +248,13 @@ async function refreshLoadedServantNames() {
       row.atlasAnchor = update.atlasAnchor;
     }
     if (changed) {
+      if (identityChanged) {
+        const hadResult = !!result;
+        revision++;
+        result = null;
+        if (hadResult) setStatus('calculationStatus', 'サーヴァントの照合結果が更新されました。もう一度計算してください。');
+        if (view === 'results') renderResults();
+      }
       refreshReadingView();
       prefetch(rows.map(recognizedCode).filter(code => code && !removedServants.has(code)));
     }
@@ -270,6 +286,7 @@ function atlasFaceStatus(message: string, retry = false) {
   renderFaceStatus();
 }
 function applyAtlasFaces(references: Reference[], partial: boolean) {
+  recheckPartialAtlas ||= atlasFacesPartial && atlasFaces.length > 0;
   atlasFaces = references;
   atlasFacesPartial = partial;
   servantRefreshPending = true;
@@ -458,7 +475,7 @@ async function importFiles(files: File[], fromReview: boolean) {
   el<HTMLButtonElement>('quickCalculate').disabled = true;
   el<HTMLButtonElement>('calculate').disabled = true;
   const messages: string[] = [];
-  let added = 0, duplicates = 0;
+  let added = 0, duplicates = 0, readingsAdded = false;
   try {
     const pack = await refreshVerifiedLearning();
     for (const [i, file] of files.entries()) {
@@ -473,6 +490,7 @@ async function importFiles(files: File[], fromReview: boolean) {
         }
         const capture = await inspectScreenshot(file, sha, pack, undefined, true, {recoverSkillDigits:true});
         captures.set(sha, capture);
+        readingsAdded ||= capture.rows.length > 0;
         matchAtlasFaces(capture.rows);
         added++;
       }
@@ -483,6 +501,13 @@ async function importFiles(files: File[], fromReview: boolean) {
   }
   finally {
     intake = false;
+    if (readingsAdded) {
+      const hadResult = !!result;
+      revision++;
+      result = null;
+      if (hadResult) setStatus('calculationStatus', '画像を追加しました。もう一度計算してください。');
+      if (view === 'results') renderResults();
+    }
     el<HTMLButtonElement>('moreScreenshots').disabled = false;
     renderCaptures();
     const unresolved = [...captures.values()].filter(c => !c.rows.length).length;
@@ -604,7 +629,8 @@ async function scanItemNames(pending: ItemReading[]) {
         status(`素材名を読み取り中 ${i + 1} / ${rows.length}`);
         const visual = iconCandidates.get(row) ?? [];
         const shortIconCandidate = visual.some(id => Array.from(itemDirectory.get(id)?.name.trim() ?? '').length === 2);
-        const text = await readMaterialName(worker, row.namePreview!, matchText, row.icon, shortIconCandidate);
+        const text = await readMaterialName(worker, row.namePreview!, matchText, row.icon,
+          shortIconCandidate, visual.length === 1 ? visual[0] : undefined);
         namesChecked.add(row);
         if (!row.verified && !recognizedCode(row)) {
           const {id, candidates} = combineMaterialNames(visual, text);
@@ -908,6 +934,7 @@ function renderReview() {
             countRow.count = amount;
             countRow.countCandidate = undefined;
             countRow.verified = true;
+            stockOverrides.delete(code);
             queueReviewEdit(countRow);
             advanceConfirm();
           }, 'secondary review-confirm');
@@ -933,7 +960,8 @@ function renderReview() {
     state.append(node('span', status, `flag${uncertain ? ' review' : ''}`));
     if (added) state.append(node('span', '追加', 'review-added'));
     if (uncertain) {
-      const unread = items ? batch.some(row => row.count !== null) ? '所持数が不一致' : '所持数未読' :
+      const unread = items ? batch.some(row => row.screen === 'items' && (row.count !== null || row.countDisagrees))
+        ? '所持数が不一致' : '所持数未読' :
         pendingLevels ? 'レベルの候補あり' : 'レベル未読';
       const reasons = [missingName ? '名前未確定' : '', missingValue ? unread : ''];
       state.append(node('small', reasons.filter(Boolean).join('・'), 'review-missing'));
@@ -1046,7 +1074,10 @@ function showEditor(batch: Reading[], onSaved?: () => void, initial = batch[0], 
         active.suggestedCode = undefined;
         active.verified = true;
         active.count = count;
-        if (active.screen === 'items') active.countCandidate = undefined;
+        if (active.screen === 'items') {
+          active.countCandidate = undefined;
+          if (count !== null) stockOverrides.delete(code);
+        }
         const values = skillFields.map(select => select.value === '' ? null : Number(select.value) as SkillLevel);
         if (active.screen !== 'items') {
           const previousCorrections = active.correctedLevels;
@@ -1111,13 +1142,14 @@ function renderGoals() {
     head.append(node('span', '枠'), node('span', '現在'), node('span', '目標'));
     group.append(head);
     person[mode].forEach((value, index) => {
-      const row = node('div', '', 'skill-row'), current = levelSelect(value, mode === 'append'), goal = levelSelect(person[target][index]);
+      const row = node('div', '', 'skill-row'), current = levelSelect(value, mode === 'append', true), goal = levelSelect(person[target][index]);
+      current.options[0].text = '未読（計算時Lv.1）';
       current.setAttribute('aria-label', `${modeLabel[mode]} ${index + 1} 現在`);
       goal.setAttribute('aria-label', `${modeLabel[mode]} ${index + 1} 目標`);
       current.onchange = () => {
         const saved = saveGoalPerson(person);
-        person[mode][index] = Number(current.value);
-        saved[mode] = [...person[mode]];
+        person[mode][index] = current.value === '' ? null : Number(current.value);
+        saved[mode][index] = person[mode][index];
         for (const row of allRows()) {
           if (row.screen !== 'items' && recognizedCode(row) === person.collectionNo && modeOf(row) === mode)
             appliedRows.add(row);
@@ -1180,7 +1212,7 @@ function applyScreenshots(saveReadings = true) {
     const count = stockCount(group), code = group[0].code;
     if (count !== null) {
       identifiedStock.add(code);
-      if (pendingGroups.has(`items:${code}`))
+      if (pendingGroups.has(`items:${code}`) && !stockOverrides.has(code))
         confirmedPlan.stock[code] = count;
     }
     else if (group.some(row => row.count !== null))
@@ -1245,26 +1277,36 @@ async function runCalculation(fromReview = false) {
   const skippedServants = missingServants.filter(row => scope === 'both' || modeOf(row) === scope).length;
   const scopedRows = allRows().filter(row => row.screen !== 'items' && recognizedCode(row) &&
     !removedServants.has(recognizedCode(row)) && (scope === 'both' || modeOf(row) === scope));
-  const hasUnreadLevels = scopedRows.some(row => row.screen !== 'items' && row.values.some((value, slot) =>
-    value === null && !blocksSkillCalculation(modeOf(row), row.levelCandidates?.[slot])));
   if (savedScope !== scope) { savedScope = scope; save(); }
-  const pending = new Map<string, number[][]>();
+  const evidence = new Map<string, {levels: (number | null)[]; candidates: number[][]}>();
   for (const mode of skillModes) {
     for (const batch of groupRows(scopedRows.filter(row => modeOf(row) === mode))) {
-      pending.set(`${mode}:${recognizedCode(batch[0])}`, pendingSkillCandidates(batch, highestSkillLevels(batch, mode)));
+      const levels = highestSkillLevels(batch, mode);
+      evidence.set(`${mode}:${recognizedCode(batch[0])}`, {levels, candidates:pendingSkillCandidates(batch, levels)});
     }
   }
   const pendingSlots = {normal:0, append:0};
+  const assumed = new Set<string>(), savedLevels = new Set<string>();
+  const slotKey = (id: string, mode: SkillMode, index: number) => `${id}:${mode}:${index + 1}`;
   for (const person of snapshot.individuals) {
     person.append = person.append.map(value => value === 0 ? 1 : value);
     if (scope === 'normal') person.appendTargets.fill(null);
     if (scope === 'append') person.normalTargets.fill(null);
     for (const mode of skillModes) {
       const targets = mode === 'append' ? person.appendTargets : person.normalTargets;
-      for (const [slot, candidates] of (pending.get(`${mode}:${person.collectionNo}`) ?? []).entries()) {
-        if (!targets[slot] || !blocksSkillCalculation(mode, candidates)) continue;
-        person[mode][slot] = null;
-        pendingSlots[mode]++;
+      const read = evidence.get(`${mode}:${person.collectionNo}`);
+      for (const [slot, level] of person[mode].entries()) {
+        if (!targets[slot]) continue;
+        const key = slotKey(person.individualId, mode, slot);
+        if (blocksSkillCalculation(mode, read?.candidates[slot])) {
+          person[mode][slot] = null;
+          pendingSlots[mode]++;
+        } else if (level === null) {
+          person[mode][slot] = 1;
+          assumed.add(key);
+        } else if (read && read.levels[slot] === null) {
+          savedLevels.add(key);
+        }
       }
     }
   }
@@ -1286,6 +1328,11 @@ async function runCalculation(fromReview = false) {
     resultScope = scope;
     for (const row of result.resources)
       materials.set(row.id, row.name);
+    for (const issue of response.issues) {
+      const key = slotKey(issue.individualId, issue.mode, issue.slot - 1);
+      assumed.delete(key);
+      savedLevels.delete(key);
+    }
     const notices = [
       response.issues.length && !response.computedSlots ? '計算結果を表示できません。対象の強化データを確認してください。' :
         response.issues.length ? `計算できた枠は ${response.computedSlots} / ${response.requestedSlots} 枠です。合計は計算済みの枠の分です。` : '',
@@ -1294,9 +1341,13 @@ async function runCalculation(fromReview = false) {
       pendingSlots.append ? `レベルの確認待ちのアペンドスキル${pendingSlots.append}枠は集計外です。` : '',
       missingItems ? `素材名が未確定の行${missingItems}件は所持数に反映していません。` : '',
       conflicts ? `画像間で所持数が食い違う素材${conflicts}件は、保存値がある場合のみ所持数に反映しています。` : '',
-      hasUnreadLevels && response.computedSlots ? '未読の枠は保存値を使い、保存値がなければLv.1として計算しています。' : '',
+      assumed.size ? `現在レベルが未読・未入力の${assumed.size}枠は、Lv.1と仮定して計算しました。` : '',
+      savedLevels.size ? `画像で未読の${savedLevels.size}枠は、保存済みレベルで計算しました。` : '',
     ].filter(Boolean);
-    setStatus('calculationStatus', notices.join(' '), !!(response.issues.length || skippedServants || conflicts));
+    const unreadRow = scopedRows.find(row => row.values.includes(null));
+    calculationReview = skippedServants ? 'servant' : pendingSlots.normal ? 'normal' : pendingSlots.append ? 'append' :
+      missingItems || conflicts ? 'items' : unreadRow ? modeOf(unreadRow) : undefined;
+    setStatus('calculationStatus', notices.join(' '), !!(response.issues.length || skippedServants || conflicts || assumed.size));
     if (view === 'results')
       renderResults();
   }
@@ -1319,6 +1370,7 @@ async function runCalculation(fromReview = false) {
 }
 function renderResults() {
   const root = el('resultData');
+  el('reviewCalculation').hidden = !result || !calculationReview;
   if (!result) {
     el('retryCalculation').hidden = true;
     root.replaceChildren(calculating ? node('p', '') : button('必要素材を計算', () => void runCalculation(), 'secondary'));
@@ -1518,6 +1570,12 @@ on('bulkApply', 'click', () => {
 on('calculate', 'click', () => void runCalculation());
 on('quickCalculate', 'click', () => void runCalculation(true));
 on('retryCalculation', 'click', () => void runCalculation());
+on('reviewCalculation', 'click', () => {
+  if (!result || !calculationReview) return;
+  reviewKind = calculationReview;
+  el<HTMLInputElement>('reviewOnlyPending').checked = true;
+  showView('review');
+});
 for (const id of ['reviewScope', 'goalScope']) on(id, 'change', () => {
   scopeChoice = el<HTMLSelectElement>(id).value as typeof scopeChoice;
   revision++;

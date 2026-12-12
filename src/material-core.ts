@@ -146,7 +146,7 @@ function addItem(cost:Cost,item:Resource){
 }
 function addCost(total:Cost,c:Cost){total.qp=plus(total.qp,c.qp);for(const item of c.items.values())addItem(total,item);}
 type Issue={individualId:string;collectionNo:string;mode:'normal'|'append';slot:number;reason:string};
-export function calculate(inputCatalog:unknown,inputPlan:unknown){
+export function calculate(inputCatalog:unknown,inputPlan:unknown,{includeCoins = true} = {}){
   const catalog=validateCatalog(inputCatalog),plan=validatePlan(inputPlan),lookup=new Map(catalog.servants.map(x=>[x.collectionNo,x]));
   const total=zero(),normalTotal=zero(),appendTotal=zero(),issues:Issue[]=[],breakdown=[];
   let requestedSlots=0,computedSlots=0;
@@ -165,11 +165,16 @@ export function calculate(inputCatalog:unknown,inputPlan:unknown){
         if(mode==='append'&&!Object.hasOwn(servant.appendUnlock,String(i+1))){issue('missing-append-slot');continue;}
         if(goal<=from){computedSlots++;continue;}
         const slotCost=zero();let valid=true;
-        if(mode==='append'&&from===0)for(const item of servant.appendUnlock[String(i+1)])addItem(slotCost,item);
+        const addResources = (items: Resource[]) => {
+          for (const item of items) {
+            if (includeCoins || (item.type !== 'svtCoin' && item.id !== servant.coinId)) addItem(slotCost, item);
+          }
+        };
+        if(mode==='append'&&from===0)addResources(servant.appendUnlock[String(i+1)]);
         for(let level=Math.max(1,from);level<goal;level++){
           const step=servant[mode][String(level)];
           if(!step){issue('missing-step-'+level);valid=false;break;}
-          slotCost.qp=plus(slotCost.qp,step.qp);for(const item of step.items)addItem(slotCost,item);
+          slotCost.qp=plus(slotCost.qp,step.qp);addResources(step.items);
         }
         // Atomic per slot: do not include a partly known path.
         if(valid){addCost(cost,slotCost);addCost(mode==='normal'?normalTotal:appendTotal,slotCost);computedSlots++;}

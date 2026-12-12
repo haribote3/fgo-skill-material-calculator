@@ -32,6 +32,7 @@ export type Reading = {
   enlargedNumberOptions?: Glyph[][];
   countCandidate?: number;
   recoveredCount?: boolean;
+  countDisagrees?: boolean;
   iconPreview?: string;
   numberPreview?: string;
   namePreview?: string;
@@ -449,7 +450,17 @@ function suggestStockCount(row: Extract<Reading, {screen:'items'}>, options: Gly
   const values = new Set(reliable.map(({result}) => result.candidate));
   row.count = null;
   row.countCandidate = undefined;
-  if (values.size > 1) return false;
+  const plausible = passes.filter(({result}) => result.candidate !== null &&
+    result.matches.every(match => !match.shapeMismatch && match.score <= .28 && match.gap >= .01));
+  // A bright mask can lose the characters to the left of a faint comma.
+  // Treat a coherent longer number as competing evidence even if it falls short
+  // of the automatic match threshold. A weaker guess cannot replace it later.
+  const possibleSuffix = [...values].some(value => value !== null && plausible.some(({result}) =>
+    result.candidate! > value && String(result.candidate).endsWith(String(value))));
+  if (values.size > 1 || possibleSuffix) {
+    row.countDisagrees = true;
+    return false;
+  }
   if (values.size === 1) {
     row.countCandidate = reliable[0].result.candidate!;
     row.glyphs = reliable[0].glyphs;
@@ -535,15 +546,15 @@ export function suggestReading(row: Reading, pack: Learning, partialAtlas = fals
         row.materialCandidateIds = [...new Set([...(row.materialCandidateIds ?? []), candidate])].slice(0, 3);
     }
     // Keep a recovered candidate provisional when a different card is corrected.
-    if (row.count !== null || row.recoveredCount) return;
+    if (row.count !== null || row.recoveredCount || row.countDisagrees) return;
     const templates = pack.counts;
     if (templates.templates.length && templateCoverage(templates).length) {
       // A few new glyphs must not replace the known-good baseline for other numbers.
       suggestStockReading(row, emptyTemplates());
-      if (row.count !== null) return;
+      if (row.count !== null || row.countDisagrees) return;
       const {countCandidate, glyphs} = row;
       suggestStockReading(row, templates);
-      if (countCandidate !== undefined && countCandidate !== row.countCandidate) {
+      if (!row.countDisagrees && countCandidate !== undefined && countCandidate !== row.countCandidate) {
         row.count = null;
         row.countCandidate = countCandidate;
         row.glyphs = glyphs;
@@ -669,7 +680,7 @@ function suggestStockReading(row: Extract<Reading, {screen: 'items'}>, templates
   const original = row.numberOptions ?? [];
   if (!suggestStockCount(row, original, templates) || row.count !== null || !row.enlargedNumberOptions?.length) return;
   const {countCandidate, glyphs} = row;
-  suggestStockCount(row, row.enlargedNumberOptions, templates);
+  if (!suggestStockCount(row, row.enlargedNumberOptions, templates)) return;
   if (countCandidate !== undefined && countCandidate !== row.countCandidate) {
     row.count = null;
     row.countCandidate = countCandidate;
@@ -754,7 +765,7 @@ export async function inspectScreenshot(file: File, sha: string, pack: Learning,
         } catch { /* The adaptive crop still gets a chance to read the number. */ }
         reading.glyphs ??= reading.numberOptions[0];
         suggestReading(reading, pack);
-        if (reading.count === null && reading.countCandidate === undefined) {
+        if (reading.count === null && reading.countCandidate === undefined && !reading.countDisagrees) {
           // A different scale can rejoin a digit split by thresholding in the original crop.
           const retries = [48, 80, 96].map(height => {
             const scaled = crop(bitmap, source, Math.max(1, Math.round(source.w * height / source.h)), height);
@@ -799,12 +810,37 @@ export async function inspectScreenshot(file: File, sha: string, pack: Learning,
           reading.levelPreview = crop(ctx.canvas, levels).toDataURL('image/png');
         }
         const digitMode = recheckSkillDigits ? 'verification' : recoverSkillDigits ? 'calculator' : undefined;
-        suggestReading(reading, pack, false, (x, y) => {
+        const digitCrop = (x: number, y: number) => {
           const source = original({x: card.x + (x - 6) * card.w / w,
             y: card.y + (y - 7) * card.h / h, w: 11 * card.w / w, h: 13 * card.h / h});
           const glyph = crop(bitmap, source, 33, 39).getContext('2d')!;
           return glyph.getImageData(0, 0, 33, 39);
-        }, digitMode, digitMode && screen === 'normal' ? () => outlinedPixels(pixels, w, h, true) : undefined);
+        };
+        suggestReading(reading, pack, false, digitCrop, digitMode,
+          digitMode && screen === 'normal' ? () => outlinedPixels(pixels, w, h, true) : undefined);
+        const candidates = reading.levelCandidates;
+        if (digitMode && screen === 'normal' && reading.values.some(value => value !== null) && reading.values.some((value, slot) =>
+            value === null && !candidates?.[slot])) {
+          // Normalizing the full screen can blur a compressed digit a second time.
+          // Read directly from the file when the first pass found no value or candidate.
+          const direct = crop(bitmap, original(card), w, h).getContext('2d')!.getImageData(0, 0, w, h).data;
+          const alternate = {...reading, outline:outlinedPixels(direct, w, h), nameVerified:true,
+            values:Array<SkillLevel | null>(slotCount.normal).fill(null),
+            readLevels:undefined, levelCandidates:undefined};
+          suggestReading(alternate, pack, false, digitCrop, digitMode, () => outlinedPixels(direct, w, h, true));
+          const originalLevels = reading.readLevels ?? reading.values;
+          const alternateLevels = alternate.readLevels ?? alternate.values;
+          // Use the other read only when at least one other slot supports the same row alignment.
+          const agrees = originalLevels.some((value, slot) => value !== null && value === alternateLevels[slot]) &&
+            originalLevels.every((value, slot) =>
+              value === null || alternateLevels[slot] === null || alternateLevels[slot] === value);
+          if (agrees) for (const [slot, value] of alternateLevels.entries()) {
+            if (originalLevels[slot] === null && !reading.levelCandidates?.[slot] && value !== null && value > 0) {
+              originalLevels[slot] = value;
+              reading.values[slot] = value;
+            }
+          }
+        }
       }
       capture.rows.push(reading);
     }

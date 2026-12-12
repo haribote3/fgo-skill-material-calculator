@@ -1061,7 +1061,9 @@ try:
         expect(app.get_by_label('サーヴァントの候補').locator('option')).to_have_count(141)
         app.locator('#closeEditor').click()
         expect(app.get_by_label('通常スキル 1 現在')).to_have_value('7')
-        expect(app.get_by_label('アペンドスキル 5 現在')).to_have_value('1')
+        unread_append=app.get_by_label('アペンドスキル 5 現在')
+        expect(unread_append).to_have_value('')
+        expect(unread_append.locator('option:checked')).to_have_text('未読（計算時Lv.1）')
         expect(app.get_by_label('アペンドスキル 5 目標')).to_have_value('10')
         app.get_by_label('通常スキル 1 目標').select_option('8')
         expect(app.locator('#saveStatus')).to_have_text('自動保存済み')
@@ -1662,6 +1664,36 @@ try:
         expect(isolated.locator('#importAtlasFaceStatus')).to_contain_text('Atlas Academyの顔見本を読み込みました。')
         assert not [url for _,url,_ in api_calls[start:] if url.startswith(face_root)]
         print('PASS Atlas gallery fetches ascensions and costumes automatically, retries failures and restores its own cache')
+
+        # Simulate a partial gallery selecting the wrong face until a missing costume arrives.
+        atlas_faces[face_root+'f_2001001.png']=None
+        recheck=b.new_context()
+        recheck.route('**/*',app_route)
+        recheck.route(origin+'/dist/review-work.js',lambda route:route.fulfill(
+            content_type='text/javascript',body="""
+            import {reviewInWorker as review} from './review-work.js?fixture';
+            export * from './review-work.js?fixture';
+            export async function reviewInWorker(job) {
+                if (!job.servantNamesOnly || !job.atlasFaces?.length) return review(job);
+                const code=job.atlasFacesPartial ? '137' : '268';
+                return {learning:job.learning,pending:job.pending.map(row =>
+                    ({...row,code:'',suggestedCode:code,candidateIds:[code]}))};
+            }
+            """))
+        retry_faces=recheck.new_page()
+        retry_faces.goto(origin+'/dist/index.html')
+        expect(retry_faces.locator('#pick')).to_be_enabled()
+        retry_faces.locator('#screenshots').set_input_files(synthetic)
+        retry_faces.locator('#openReview').click()
+        auto_faces=retry_faces.locator('#reviewTable .table-row-button')
+        expect(auto_faces.first).to_have_text('弓 テスト137')
+        atlas_faces[face_root+'f_2001001.png']=png(variant=1,size=128)
+        retry_faces.locator('#atlasFaceRetry').click()
+        expect(auto_faces.first).to_have_text('剣 検証サーヴァント')
+        expect(auto_faces).to_have_count(1)
+        recheck.close()
+        print('PASS automatic identities are rechecked when a partial face gallery is completed')
+
         matching_atlas_face=isolated.evaluate("""async encoded => {
             const {inspectScreenshot, emptyLearning} = await import('./workflow-images.js');
             const {atlasPortraitRegion, portraitRegion} = await import('./servant-references.js');
@@ -1844,6 +1876,11 @@ try:
                         exactReference:calculator,candidateIds:['268','140'],
                         values:[4,null,9],readLevels:[4,null,9],levelCandidates:[null,[6,8],null]});
                 }
+                if (file.name==='unread-levels.png') {
+                    capture.rows.length=1;
+                    Object.assign(capture.rows[0],{code:'268',suggestedCode:undefined,exactReference:true,
+                        values:[null,null,9],readLevels:[null,null,9],levelCandidates:[]});
+                }
                 return capture;
             }
             """))
@@ -1871,7 +1908,8 @@ try:
         expect(quick.locator('#calculationStatus')).to_contain_text('計算できた枠は 2 / 3 枠です')
         expect(quick.locator('#calculationStatus')).to_contain_text('確認待ちの通常スキル1枠は集計外です')
         expect(quick.locator('#resultData')).to_contain_text('必要QP 700')
-        quick.locator('a[data-view="review"]').click()
+        quick.locator('#reviewCalculation').click()
+        expect(quick.locator('#reviewOnlyPending')).to_be_checked()
         quick.locator('#reviewTabs button[data-kind="normal"]').click()
         quick.locator('#reviewTable .table-row-button').first.click()
         editor=quick.locator('#rowEditor')
@@ -1880,6 +1918,37 @@ try:
         quick.locator('#quickCalculate').click()
         expect(quick.locator('#resultData')).to_contain_text('必要QP 1,100')
         expect(quick.locator('#calculationStatus')).to_have_text('')
+
+        # One absent value and one saved value, both unread in the new image.
+        quick.goto(origin+'/dist/index.html')
+        quick.locator('#settings').click()
+        quick.once('dialog',lambda dialog:dialog.accept())
+        unread_plan={**empty,'individuals':[{'individualId':'svt-268','collectionNo':'268',
+            'normal':[None,6,9],'normalTargets':[10,10,10],
+            'append':[0,None,None,None,None],'appendTargets':[10]*5}]}
+        quick.locator('#backupIn').set_input_files(json_input(unread_plan))
+        expect(quick.locator('#settingsStatus')).to_contain_text('計画を読み込みました')
+        quick.keyboard.press('Escape')
+        quick.locator('#screenshots').set_input_files({**synthetic,'name':'unread-levels.png'})
+        quick.locator('#openReview').click()
+        quick.locator('#quickCalculate').click()
+        expect(quick.locator('#resultData')).to_contain_text('必要QP 1,400')
+        expect(quick.locator('#calculationStatus')).to_contain_text('未読・未入力の1枠')
+        expect(quick.locator('#calculationStatus')).to_contain_text('画像で未読の1枠は、保存済みレベル')
+        quick.locator('#settings').click()
+        with quick.expect_download() as backup:
+            quick.locator('#backupOut').click()
+        assert json.loads(backup.value.path().read_bytes())['individuals'][0]['normal']==[None,6,9]
+        quick.keyboard.press('Escape')
+        quick.locator('a[data-view="import"]').click()
+        quick.locator('#screenshots').set_input_files({
+            'name':'additional-stock.png','mimeType':'image/png','buffer':base64.b64decode(widescreen)
+        })
+        expect(quick.locator('#intakeSummary')).to_have_text('読み取り完了 2枚')
+        quick.locator('a[data-view="results"]').click()
+        expect(quick.locator('#calculationStatus')).to_contain_text('もう一度計算してください')
+        expect(quick.locator('#resultData .metric')).to_have_count(0)
+        print('PASS calculation shows actual assumed and saved slots and preserves unread state')
 
         quick.goto(origin+'/dist/verification.html')
         quick.locator('#auditScreenshots').set_input_files({**synthetic,'name':'check-candidates.png'})

@@ -50,6 +50,25 @@ test('multiple copies use the highest observed level in each slot', () => {
   }
   assert.deepEqual(highestSkillLevels([{values:[0,1,null,9,1]},{values:[1,0,null,8,10]}], 'append'), [1,1,null,9,10]);
 });
+test('workflow preserves unread levels, observed Lv.1 and saved levels through backup', () => {
+  const input=plan([person({normal:[null,7,1],append:[0,1,null,10,0]})]);
+  applySkillReadings(input,[{code:'90001',mode:'normal',values:[null,null,1]}]);
+  const [restored]=workflowPlan(JSON.parse(JSON.stringify(input))).individuals;
+  assert.deepEqual(restored.normal,[null,7,1]);
+  assert.deepEqual(restored.append,[0,1,null,10,0]);
+});
+test('general calculation can omit coins without affecting other costs or the saved balance', () => {
+  const data=make();
+  data.appendPassive[4].unlockMaterials.push(cost(mat,2));
+  data.appendSkillMaterials['1'].items.push(cost(coin,8));
+  const input=plan([person()],{90001:0,90002:0,90003:0});
+  const full=calculate(catalog(data),input);
+  const result=calculate(catalog(data),input,{includeCoins:false});
+  assert.deepEqual(result.resources,full.resources.filter(item=>item.type!=='svtCoin'));
+  assert.deepEqual(result.qp,full.qp);
+  assert.equal(result.computedSlots,full.computedSlots);
+  assert.equal(input.stock['90002'],0);
+});
 test('Atlas adapter maps from level 1..9 and append slot numbers, not array order',()=>{
   const s=normalizeAtlasServant(make());assert.equal(s.collectionNo,'90001');assert.equal(s.normal['9'].items[0].id,'90003');assert.equal(s.appendUnlock['5'][0].amount,120);assert.equal(s.coinId,'90002');
 });
