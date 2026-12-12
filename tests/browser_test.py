@@ -1665,6 +1665,22 @@ try:
         assert not [url for _,url,_ in api_calls[start:] if url.startswith(face_root)]
         print('PASS Atlas gallery fetches ascensions and costumes automatically, retries failures and restores its own cache')
 
+        simultaneous=b.new_context()
+        simultaneous.route('**/*',app_route)
+        first_tab,second_tab=simultaneous.new_page(),simultaneous.new_page()
+        start=len(api_calls)
+        for client in [first_tab,second_tab]:
+            client.goto(origin+'/dist/index.html')
+            expect(client.locator('#pick')).to_be_enabled()
+        assert not [url for _,url,_ in api_calls[start:] if url.startswith(face_root)]
+        for client in [first_tab,second_tab]:
+            client.locator('#prepareAtlasFaces').click()
+        for client in [first_tab,second_tab]:
+            expect(client.locator('#importAtlasFaceStatus')).to_contain_text('顔見本を読み込みました')
+        assert sorted(url for _,url,_ in api_calls[start:] if url.startswith(face_root))==sorted(atlas_faces)
+        simultaneous.close()
+        print('PASS cold access transfers no faces and concurrent tabs share one download')
+
         # Simulate a partial gallery selecting the wrong face until a missing costume arrives.
         atlas_faces[face_root+'f_2001001.png']=None
         recheck=b.new_context()
@@ -1903,7 +1919,9 @@ try:
         quick.locator('a[data-view="import"]').click()
         quick.locator('#screenshots').set_input_files({**synthetic,'name':'calculate-candidates.png'})
         expect(quick.locator('#intakeSummary')).to_have_text('読み取り完了 2枚')
-        quick.locator('#openReview').click()
+        quick.locator('#openPendingReview').click()
+        expect(quick.locator('#reviewOnlyPending')).to_be_checked()
+        expect(quick.locator('#reviewTabs button[data-kind="normal"]')).to_have_attribute('aria-pressed','true')
         quick.locator('#quickCalculate').click()
         expect(quick.locator('#calculationStatus')).to_contain_text('計算できた枠は 2 / 3 枠です')
         expect(quick.locator('#calculationStatus')).to_contain_text('確認待ちの通常スキル1枠は集計外です')
@@ -1914,8 +1932,7 @@ try:
         quick.locator('#reviewTable .table-row-button').first.click()
         editor=quick.locator('#rowEditor')
         editor.get_by_label('通常スキル 2',exact=True).select_option('6')
-        editor.get_by_role('button',name='この内容で確定').click()
-        quick.locator('#quickCalculate').click()
+        editor.get_by_role('button',name='確定して再計算').click()
         expect(quick.locator('#resultData')).to_contain_text('必要QP 1,100')
         expect(quick.locator('#calculationStatus')).to_have_text('')
 

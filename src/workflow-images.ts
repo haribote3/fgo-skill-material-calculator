@@ -535,7 +535,8 @@ function recoverStockCandidate(crops: Glyph[][][]) {
 type SkillDigitMode = 'verification' | 'calculator';
 
 export function suggestReading(row: Reading, pack: Learning, partialAtlas = false,
-  digitCrop?: (x: number, y: number) => ImageData, digitMode?: SkillDigitMode, faintOutline?: () => Outline) {
+  digitCrop?: (x: number, y: number) => ImageData, digitMode?: SkillDigitMode, faintOutline?: () => Outline,
+  guardSmallDigits = false) {
   if (row.verified)
     return;
   if (row.screen === 'items' && row.icon) {
@@ -582,6 +583,7 @@ export function suggestReading(row: Reading, pack: Learning, partialAtlas = fals
           fallbackExamples: fallbackSkillTemplates(screen),
           recheck,
           resolveCloseSix: digitMode === 'calculator',
+          guardSmallDigits,
           locate: screen === 'normal' && digitMode && !recheck
             ? (xs, y) => { positions = xs.map(x => ({x, y})); } : undefined,
         });
@@ -722,7 +724,7 @@ export async function inspectScreenshot(file: File, sha: string, pack: Learning,
     const {layout} = frame;
     const capture: Capture = {file, sha, preview, screen: layout?.screen ?? requested, rows: [], message: ''};
     if (!layout) {
-      capture.message = '画面の種類を確認してください。';
+      capture.message = '画面の種類を選ぶと、読み直せます。';
       return capture;
     }
     const original = (rect: Rect): Rect => {
@@ -803,31 +805,40 @@ export async function inspectScreenshot(file: File, sha: string, pack: Learning,
         const cardContext = crop(ctx.canvas, card, w, h).getContext('2d')!;
         const pixels = cardContext.getImageData(0, 0, w, h).data;
         reading = {...entry, screen, portrait, values: Array(slotCount[skillMode(screen)]).fill(null),
-          outline: outlinedPixels(pixels, w, h)};
+          outline: outlinedPixels(pixels, w, h, false, true)};
         if (showLevelPreview) {
           const levels = screen === 'normal' ? regions.skills : {...regions.skills, x: card.x + 5, w: card.w - 10};
           reading.portraitPreview = crop(ctx.canvas, {...card, h: Math.round(card.h * .63)}).toDataURL('image/jpeg', .8);
           reading.levelPreview = crop(ctx.canvas, levels).toDataURL('image/png');
         }
         const digitMode = recheckSkillDigits ? 'verification' : recoverSkillDigits ? 'calculator' : undefined;
+        const sourceCard = original(card);
+        const scaledUp = sourceCard.h < h;
+        const glyphs = new Map<string, ImageData>();
         const digitCrop = (x: number, y: number) => {
+          const key = `${x}/${y}`;
+          const cached = glyphs.get(key);
+          if (cached) return cached;
           const source = original({x: card.x + (x - 6) * card.w / w,
             y: card.y + (y - 7) * card.h / h, w: 11 * card.w / w, h: 13 * card.h / h});
           const glyph = crop(bitmap, source, 33, 39).getContext('2d')!;
-          return glyph.getImageData(0, 0, 33, 39);
+          const pixels = glyph.getImageData(0, 0, 33, 39);
+          glyphs.set(key, pixels);
+          return pixels;
         };
         suggestReading(reading, pack, false, digitCrop, digitMode,
-          digitMode && screen === 'normal' ? () => outlinedPixels(pixels, w, h, true) : undefined);
+          digitMode && screen === 'normal' ? () => outlinedPixels(pixels, w, h, true, true) : undefined,
+          digitMode === 'calculator' && scaledUp);
         const candidates = reading.levelCandidates;
-        if (digitMode && screen === 'normal' && reading.values.some(value => value !== null) && reading.values.some((value, slot) =>
+        if (digitMode && scaledUp && screen === 'normal' && reading.values.some(value => value !== null) && reading.values.some((value, slot) =>
             value === null && !candidates?.[slot])) {
           // Normalizing the full screen can blur a compressed digit a second time.
           // Read directly from the file when the first pass found no value or candidate.
-          const direct = crop(bitmap, original(card), w, h).getContext('2d')!.getImageData(0, 0, w, h).data;
-          const alternate = {...reading, outline:outlinedPixels(direct, w, h), nameVerified:true,
+          const direct = crop(bitmap, sourceCard, w, h).getContext('2d')!.getImageData(0, 0, w, h).data;
+          const alternate = {...reading, outline:outlinedPixels(direct, w, h, false, true), nameVerified:true,
             values:Array<SkillLevel | null>(slotCount.normal).fill(null),
             readLevels:undefined, levelCandidates:undefined};
-          suggestReading(alternate, pack, false, digitCrop, digitMode, () => outlinedPixels(direct, w, h, true));
+          suggestReading(alternate, pack, false, digitCrop, digitMode, () => outlinedPixels(direct, w, h, true, true));
           const originalLevels = reading.readLevels ?? reading.values;
           const alternateLevels = alternate.readLevels ?? alternate.values;
           // Use the other read only when at least one other slot supports the same row alignment.

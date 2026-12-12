@@ -103,6 +103,14 @@ function galleryReferences(portraits: Map<string, CachedFace>, files: Map<string
 }
 
 export async function loadAtlasFaceGallery(progress: (value: FaceProgress) => void, signal: AbortSignal) {
+  // Tabs share the IndexedDB cache. Wait for an active download before reading it.
+  if (navigator.locks) {
+    return navigator.locks.request('fgo-atlas-face-download', {signal}, () => fetchFaceGallery(progress, signal));
+  }
+  return fetchFaceGallery(progress, signal);
+}
+
+async function fetchFaceGallery(progress: (value: FaceProgress) => void, signal: AbortSignal) {
   const {files,people,servantCount} = await atlasFaceFiles(signal);
   const db = await openPlannerDb().catch(() => undefined);
   try {

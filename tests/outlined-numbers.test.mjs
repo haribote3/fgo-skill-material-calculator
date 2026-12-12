@@ -433,6 +433,20 @@ test('normal level ten stays readable when the strip contains background near it
   assert.deepEqual(suggestOutlinedRow(query, 'normal', pack.examples), levels);
 });
 
+test('small normal digits with competing stencil and source shapes are sent to review', () => {
+  const known = [10, 9, 10];
+  const source = mask(known);
+  const examples = trainOutlinedRow(source, 'normal', known);
+  const pixels = [...examples.find(example => example.level === 9).pixels];
+  for (const index of [24, 25, 34]) pixels[index] = 1 - pixels[index];
+  examples.push({level:8, pixels});
+  const uncertain = [];
+  const options = {crop:() => goldLoops(true, true), uncertain:(slot, rivals) => uncertain.push([slot,rivals])};
+  assert.deepEqual(suggestOutlinedRow(source, 'normal', examples, options), known);
+  assert.deepEqual(suggestOutlinedRow(source, 'normal', examples, {...options, guardSmallDigits:true}), [10, null, 10]);
+  assert.deepEqual(uncertain, [[1,[9,8]]]);
+});
+
 test('coin recognition rejects truncated prefixes, including when the comma is unknown', () => {
   const examples = ['123', '456', '789', '90'].flatMap(text => trainOutlinedCoins(coinMask(text), text));
   const digits = addOutlinedCoins(emptyOutlineCoins(), examples);

@@ -20,6 +20,7 @@ export type SkillDigitCheck = {
   blankSlots?: readonly boolean[];
   reviewWhiteEightSlots?: readonly boolean[];
   resolveCloseSix?: boolean;
+  guardSmallDigits?: boolean;
   locate?: (positions: readonly number[], y: number) => void;
 };
 const closeNormalLevels: Partial<Record<SkillLevel, readonly SkillLevel[]>> = {5: [6], 6: [5, 8], 8: [6, 9], 9: [8]};
@@ -29,14 +30,19 @@ const faintSevenOffsets = [[0, 0], [0, 1], [0, -1], [0, 2], [0, -2], [0, 3], [0,
   [-1, 0], [1, 0], [-1, -3], [1, -3], [-3, -2], [3, -2], [-3, -3], [3, -3]] as const;
 type Strip = { width: number; height: number; pixels: number[] };
 
-export function outlinedPixels(rgba: Uint8ClampedArray, width: number, height: number, faintYellow = false): Outline {
+export function outlinedPixels(rgba: Uint8ClampedArray, width: number, height: number,
+  faintYellow = false, skillBand = false): Outline {
+  // Skill positions and retries stay within this band. Keep the four-pixel
+  // halo for the edge test. The lab also reads coins and uses the full image.
+  const top = skillBand ? 64 : 4;
+  const bottom = skillBand ? Math.min(103, height - 4) : height - 4;
   const values = new Uint8Array(width * height);
-  for (let i = 0; i < values.length; i++) {
+  for (let i = (top - 4) * width; i < Math.min(values.length, (bottom + 4) * width); i++) {
     values[i] = Math.round(.35 * rgba[i * 4] + .45 * rgba[i * 4 + 1] + .20 * rgba[i * 4 + 2]);
   }
   const white = new Uint8Array(values.length), gold = new Uint8Array(values.length);
   const [minRed, minGreen, minChroma] = faintYellow ? [130, 110, 35] : [149, 129, 55];
-  for (let y = 4; y < height - 4; y++) for (let x = 4; x < width - 4; x++) {
+  for (let y = top; y < bottom; y++) for (let x = 4; x < width - 4; x++) {
     const i = y * width + x, r = rgba[i * 4], g = rgba[i * 4 + 1], b = rgba[i * 4 + 2];
     const yellow = r >= minRed && g >= minGreen && r - b >= minChroma && Math.abs(r - g) < 78;
     const pale = Math.min(r, g, b) >= 135 && Math.max(r, g, b) - Math.min(r, g, b) < 63;
@@ -68,6 +74,22 @@ function strip(outline: Outline, x: number, y: number, level: SkillLevel): Strip
     width, height, pixels: Array.from({length: width * height}, (_, i) =>
       point(outline, pixels, left + i % width, y - 6 + Math.floor(i / width))),
   };
+}
+
+function packedStrip(outline: Outline, x: number, y: number, level: SkillLevel) {
+  const width = level === 10 ? 20 : 11;
+  const pixels = level > 0 && level < 10 ? outline.gold : outline.white;
+  const left = Math.round(x + 6 - width), top = Math.round(y - 6);
+  const words = new Uint32Array(Math.ceil(width * 13 / 32));
+  for (let row = 0; row < 13; row++) {
+    const yy = top + row;
+    if (yy < 0 || yy >= outline.height) continue;
+    for (let col = Math.max(0, -left); col < Math.min(width, outline.width - left); col++) {
+      const i = row * width + col;
+      words[i >>> 5] |= pixels[yy * outline.width + left + col] << (i & 31);
+    }
+  }
+  return words;
 }
 
 function slash(outline: Outline, x: number, y: number) {
@@ -430,7 +452,7 @@ export function suggestOutlinedRow(source: Outline, layout: SkillLayout, example
       const maskKey = `${shape}/${x + shift}/${y}`;
       let pixels = masks.get(maskKey);
       if (!pixels) {
-        pixels = packPixels(strip(outline, x + shift, y, level).pixels);
+        pixels = packedStrip(outline, x + shift, y, level);
         masks.set(maskKey, pixels);
       }
       for (const example of byLevel.get(level)!) {
@@ -664,7 +686,7 @@ export function suggestOutlinedRow(source: Outline, layout: SkillLayout, example
       }
     }
   }
-  if (recheckNormal) {
+  if (recheckNormal || layout === 'normal' && check.guardSmallDigits) {
     const {positions, y} = best!;
     for (const [slot, value] of read.entries()) {
       if (value === null || !byLevel.has(value)) continue;
@@ -673,6 +695,10 @@ export function suggestOutlinedRow(source: Outline, layout: SkillLayout, example
       const rivals = (closeNormalLevels[value] ?? []).filter(digit =>
         byLevel.has(digit) && rankedDistance(digit, x, y) - distance <= .075);
       if (!rivals.length) continue;
+      // A 9 can appear to have two loops where the lower tail meets artwork.
+      // Retain it when the source shows the tail in nearby crops.
+      if (!recheckNormal && value === 9 && rivals.includes(8) &&
+          [0, -.75, .75].filter(dx => hasNormalNineTail(check.crop(x + dx, y))).length >= 2) continue;
 
       const shapes = normalRecheckOffsets.map(([dx, dy]) => {
         // Recenter the measurements after moving the crop, which spans 13 card pixels vertically.
@@ -687,7 +713,7 @@ export function suggestOutlinedRow(source: Outline, layout: SkillLayout, example
       });
       const missingLoop = shapes.every(shape => shape === undefined) &&
         (value === 6 && rivals.includes(8) || value === 8 && rivals.includes(6));
-      if (contradiction || missingLoop) {
+      if (contradiction || recheckNormal && missingLoop) {
         read[slot] = null;
         check.uncertain(slot, [value, ...rivals]);
       }

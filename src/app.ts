@@ -92,6 +92,7 @@ let selected = '', revision = 0, saving: Promise<void> = Promise.resolve(), calc
 let view = 'import', nextPickerReview = false, manualIndex = 0;
 type ReviewKind = 'servant' | 'normal' | 'append' | 'items';
 let reviewKind: ReviewKind = 'servant';
+let pendingReviewKind: ReviewKind | undefined;
 let calculationReview: ReviewKind | undefined;
 const reviewChanges = new Map<ReviewKind, {pending: Set<string>; added: Set<string>}>();
 const views = ['import', 'review', 'goals', 'results'];
@@ -410,6 +411,7 @@ function renderCaptures() {
   const showResults = el<HTMLButtonElement>('openReview'), hasResults = allRows().length > 0;
   showResults.hidden = !cap.length && !intake;
   showResults.disabled = !hasResults || intake;
+  el('openPendingReview').hidden = intake || !hasResults || !pendingReviewKind;
   const summary = el('intakeSummary');
   const completed = cap.filter(c => c.rows.length > 0).length;
   summary.hidden = !cap.length || intake;
@@ -816,6 +818,7 @@ function reviewEntries(kind: ReviewKind, rows: Reading[]) {
 function updateReviewTabs(rows: Reading[], opened?: ReviewKind) {
   let selected: (ReturnType<typeof reviewEntries>[number] & { added: boolean })[] = [];
   let hasUpdates = false;
+  pendingReviewKind = undefined;
   for (const tab of el('reviewTabs').querySelectorAll<HTMLButtonElement>('button[data-kind]')) {
     const kind = tab.dataset.kind as ReviewKind;
     const entries = reviewEntries(kind, rows);
@@ -825,6 +828,8 @@ function updateReviewTabs(rows: Reading[], opened?: ReviewKind) {
     if (previous || opened === kind) reviewChanges.set(kind, {pending, added});
     const marked = entries.map(entry => ({...entry, added:entry.issues.some(key => added.has(key))}));
     const count = entries.filter(entry => entry.issues.length).length;
+    // The normal and append tabs include the name checks for their own rows.
+    if (count && kind !== 'servant') pendingReviewKind ??= kind;
     const recent = marked.filter(entry => entry.added).length;
     const badge = tab.querySelector<HTMLElement>('.review-tab-count')!;
     badge.hidden = !count;
@@ -839,12 +844,13 @@ function updateReviewTabs(rows: Reading[], opened?: ReviewKind) {
   const notice = el('reviewNavUpdate');
   notice.hidden = !hasUpdates;
   notice.parentElement!.setAttribute('aria-label', hasUpdates ? '読み取り結果、あとから追加された要確認あり' : '読み取り結果');
+  el('openPendingReview').hidden = intake || !pendingReviewKind;
   return selected;
 }
 
 function refreshReviewIndicators(kind?: ReviewKind) {
   if (view === 'review' && (!kind || kind === reviewKind)) renderReview();
-  else if (view === 'review' || reviewChanges.size) updateReviewTabs(allRows());
+  else if (view === 'import' || view === 'review' || reviewChanges.size) updateReviewTabs(allRows());
 }
 
 function renderReview() {
@@ -992,6 +998,8 @@ function showEditor(batch: Reading[], onSaved?: () => void, initial = batch[0], 
   el('editorTitle').textContent = item ? '素材を修正' :
     view === 'review' && reviewKind === 'servant' ? 'サーヴァントを修正' : `${modeLabel[modeOf(batch[0])]}を修正`;
   setStatus('editStatus', onConfirmed ? '確認後に計算が始まります。' : '');
+  const recalculate = el<HTMLButtonElement>('confirmAndCalculate');
+  recalculate.hidden = view !== 'review' || !result || !!onConfirmed;
   let active = initial;
   const discard = el<HTMLButtonElement>('discardRow');
   discard.hidden = !!onSaved;
@@ -1094,7 +1102,8 @@ function showEditor(batch: Reading[], onSaved?: () => void, initial = batch[0], 
           onSaved();
         editor.close();
         requestAnimationFrame(() => refreshReviewIndicators());
-        onConfirmed?.();
+        if (event.submitter === recalculate) void runCalculation(true);
+        else onConfirmed?.();
       }
       catch (error) {
         setStatus('editStatus', errorText(error), true);
@@ -1532,6 +1541,12 @@ picks.onchange = () => { const files = [...(picks.files ?? [])]; picks.value = '
 on('pick', 'click', () => chooseFiles());
 on('moreScreenshots', 'click', () => chooseFiles(true));
 on('openReview', 'click', () => { const rows = allRows(); reviewKind = rows.some(r => r.screen === 'normal') ? 'normal' : rows.some(r => r.screen !== 'items') ? 'append' : 'items'; showView('review'); });
+on('openPendingReview', 'click', () => {
+  if (!pendingReviewKind || intake) return;
+  reviewKind = pendingReviewKind;
+  el<HTMLInputElement>('reviewOnlyPending').checked = true;
+  showView('review');
+});
 on('reviewTabs', 'click', event => { const target = (event.target as HTMLElement).closest<HTMLButtonElement>('button[data-kind]'); if (target) {
   reviewKind = target.dataset.kind as typeof reviewKind;
   showReview();
