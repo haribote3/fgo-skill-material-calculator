@@ -154,7 +154,56 @@ try:
         print('PASS local layout detection, partial cards, crop coordinate export')
         # Independent material planner: synthetic Atlas-shaped data and local persistence.
         page.locator('#plannerLink').click()
+        expect(page.locator("#demoPlanner")).to_be_enabled()
         expect(page.locator('h1')).to_have_text('素材管理・育成計画')
+
+        def json_input(value):
+            return {'name':'plan.json','mimeType':'application/json','buffer':json.dumps(value).encode()}
+
+        def exported_plan():
+            with page.expect_download() as event:
+                page.locator('#exportPlan').click()
+            return json.loads(event.value.path().read_bytes())
+
+        empty={'schemaVersion':1,'individuals':[],'stock':{},'qp':None}
+        stock={str(100+i):i for i in range(21)}
+        patch={'schemaVersion':1,'kind':'verified-item-stock','sourceSha256':'b'*64,
+               'entries':[{'id':key,'count':value,'row':value,'column':0} for key,value in stock.items()]}
+        page.locator('#ownedQp').fill('12345')
+        page.locator('#stockPatchFile').set_input_files(json_input(patch))
+        expect(page.locator('.review-list label')).to_have_count(21)
+        expect(page.locator('.review-list label').last).to_contain_text('#120')
+        assert page.locator('.review-list').evaluate('list => list.scrollHeight > list.clientHeight')
+        page.locator('.review-list label').last.scroll_into_view_if_needed()
+        expect(page.locator('.review-list label').last).to_be_in_viewport()
+        page.locator('#selectChanges').uncheck()
+        expect(page.locator('#applyChanges')).to_be_disabled()
+        page.locator('#selectChanges').check()
+        page.locator('#applyChanges').click()
+        expected={**empty,'qp':12345,'stock':stock}
+        assert exported_plan()==expected
+        for bad in [json_input({'schemaVersion':1}),{**json_input({}),'buffer':b'{'}]:
+            page.locator('#planFile').set_input_files(bad)
+            assert exported_plan()==expected
+        prompts=[]
+        page.once('dialog',lambda d:(prompts.append(d.message),d.dismiss()))
+        page.locator('#planFile').set_input_files(json_input(empty))
+        assert exported_plan()==expected and len(prompts)==1
+        page.once('dialog',lambda d:d.accept())
+        page.locator('#planFile').set_input_files(json_input(empty))
+        assert exported_plan()==empty
+        page.once('dialog',lambda d:d.accept())
+        page.locator('#undoImport').click()
+        assert exported_plan()==expected
+        page.reload()
+        for only in [{'qp':0},{'stock':{'123':0}}]:
+            page.locator('#planFile').set_input_files(json_input({**empty,**only}))
+            assert exported_plan()=={**empty,**only}
+            page.once('dialog',lambda d:d.dismiss())
+            page.locator('#planFile').set_input_files(json_input(empty))
+            assert exported_plan()=={**empty,**only}
+            page.reload()
+        print('PASS review all 21 entries, cancel, failed import, zero balances and undo')
         page.locator('#demoPlanner').click()
         expect(page.locator('#calculationStatus')).to_contain_text('5/5枠')
         with page.expect_download() as d: page.locator('#exportResult').click()
@@ -177,6 +226,14 @@ try:
         names_page.close()
         page.reload();page.locator('#loadLocal').click();expect(page.locator('#persistenceStatus')).to_have_text('保存内容を復元しました')
         page.locator('#calculate').click();expect(page.locator('input[data-item-id="90002"]')).to_have_value('130')
+        page.locator('#ownedQp').fill('456')
+        page.once('dialog',lambda d:d.dismiss())
+        page.locator('#loadLocal').click()
+        page.locator('main:not([inert])').wait_for()
+        expect(page.locator('#ownedQp')).to_have_value('456')
+        page.once('dialog',lambda d:d.dismiss())
+        page.locator('#demoPlanner').click()
+        expect(page.locator('#ownedQp')).to_have_value('456')
         page.locator('#servantSelect').select_option('90001');page.locator('#addIndividual').click()
         expect(page.locator('#planStatus')).to_contain_text('2')
         # Round-trip plan with a duplicate kind kept as a distinct individual.
@@ -193,12 +250,13 @@ try:
         page.locator('#clearLocal').click();expect(page.locator('#persistenceStatus')).to_have_text('保存内容を削除しました')
         # A verified stock patch imports only on explicit confirmation.
         patch={'schemaVersion':1,'kind':'verified-item-stock','sourceSha256':'b'*64,'entries':[{'id':'90002','count':0,'row':0,'column':0}]}
-        page.once('dialog',lambda d:d.dismiss())
         page.locator('#stockPatchFile').set_input_files({'name':'stock.json','mimeType':'application/json','buffer':json.dumps(patch).encode()})
+        page.locator('#cancelChanges').click()
         expect(page.locator('#stockImportStatus')).to_have_text('反映を中止しました')
         page.locator('#stockPatchFile').set_input_files([])
-        page.once('dialog',lambda d:d.accept())
         page.locator('#stockPatchFile').set_input_files({'name':'stock.json','mimeType':'application/json','buffer':json.dumps(patch).encode()})
+        expect(page.locator('.review-list')).to_contain_text('所持数が半分以下になります')
+        page.locator('#applyChanges').click()
         expect(page.locator('#stockImportStatus')).to_contain_text('1件')
         page.locator('#calculate').click()
         with page.expect_download() as d: page.locator('#exportResult').click()
@@ -278,12 +336,32 @@ try:
         item_batch=json.loads(d.value.path().read_text(encoding='utf-8'))
         assert len(item_batch['captures'])==2
         expect(page.locator('#stockStatus')).to_contain_text('素材 1種類')
+        for action in ['train','reload','clear']:
+            for image in ['0','1']:
+                page.locator('#countCapture').select_option(image)
+                page.locator('#recognizeCounts').click()
+                expect(page.locator('#countRows')).to_contain_text('認識候補: 90,172')
+            if action!='train':
+                page.once('dialog',lambda d:d.accept())
+            if action=='train':
+                page.locator('#trainCounts').click()
+                expect(page.locator('#countStatus')).to_contain_text('テンプレートを追加しました')
+            elif action=='clear':
+                page.locator('#clearTemplates').click()
+                expect(page.locator('#templateStatus')).to_contain_text('0テンプレート')
+            else:
+                page.locator('#templateFile').set_input_files(json_input(templates))
+            for image in ['0','1']:
+                page.locator('#countCapture').select_option(image)
+                expect(page.locator('#countRows')).not_to_contain_text('認識候補:')
+                expect(page.locator('.count-label').first).to_have_value('90,172')
+                expect(page.locator('.count-confirm').first).to_be_checked()
         page.goto(origin+'/dist/planner.html')
         page.locator('#demoPlanner').click()
-        page.once('dialog',lambda d:d.accept())
         page.locator('#stockPatchFile').set_input_files({
             'name':'batch-stock.json','mimeType':'application/json','buffer':json.dumps(item_batch).encode()
         })
+        page.locator('#applyChanges').click()
         expect(page.locator('#stockImportStatus')).to_contain_text('1件')
         print('PASS item icon references and equal stock from overlapping captures')
         page.goto(origin+'/dist/lab.html')
@@ -291,6 +369,13 @@ try:
         # Normal skill recognition: train on artificial labels, then classify a different image.
         page.locator('#skillsLink').click()
         expect(page.locator('h1')).to_have_text('通常スキルの数字認識')
+        page.locator('#skillMode').select_option('append')
+        coins={'algorithm':'outlined-coin-v1','examples':[{'char':str(i),'pixels':[0]*168} for i in range(10)]}
+        page.locator('#coinTemplateFile').set_input_files(json_input(coins))
+        expect(page.locator('#coinStatus')).to_contain_text('10件 ／ 不足数字 なし ／ カンマ未登録')
+        page.locator('#skillFormat').select_option('boxes')
+        expect(page.locator('#coinStatus')).to_contain_text('0件 ／ 不足文字')
+        page.reload()
         page.locator('#skillFormat').select_option('boxes')
         def skill_image(values):
             return bytes(page.evaluate("""values => {
@@ -465,6 +550,13 @@ try:
         expect(page.locator('#skillStatus')).to_contain_text('同一ファイルの除外 1件')
         page.locator('#suggestSkills').click()
         page.locator('#suggestCoins').click()
+        last_card=page.locator('#skillCards article').nth(7)
+        expect(last_card.locator('.coin-candidate')).to_have_text('コイン候補 90,172')
+        slider=last_card.locator('input[type=range]')
+        for trim, expected_coin in [(30,'不明'),(0,'90,172')]:
+            slider.evaluate("(el,t)=>{el.value=t;el.dispatchEvent(new Event('input'))}",trim)
+            page.locator('#suggestCoins').click()
+            expect(last_card.locator('.coin-candidate')).to_have_text('コイン候補 '+expected_coin)
         page.locator('#suggestServants').click()
         page.locator('#servantNamesFile').set_input_files({
             'name':'exported-master.json','mimeType':'application/json','buffer':exported_master
@@ -506,11 +598,14 @@ try:
         expect(assignment).to_have_value('')
         second_id=assignment.locator('option').last.get_attribute('value')
         assignment.select_option(second_id)
-        page.once('dialog',lambda d:d.dismiss())
         page.locator('#applySkills').click()
+        page.locator('#cancelChanges').click()
         expect(page.locator('#skillImportStatus')).to_have_text('反映を中止しました')
-        page.once('dialog',lambda d:d.accept())
         page.locator('#applySkills').click()
+        expect(page.locator('.review-list label')).to_have_count(6)
+        expect(page.locator('.review-list')).to_contain_text('コイン（共有）')
+        page.locator('.review-list input').nth(2).uncheck()
+        page.locator('#applyChanges').click()
         expect(page.locator('#skillImportStatus')).to_contain_text('反映しました')
         expect(page.locator('#individualList article').first.locator('select[data-field="appendCurrent"]').first).to_have_value('0')
         expect(page.locator('#individualList article').last.locator('select[data-field="appendCurrent"]').first).to_have_value('10')
@@ -518,6 +613,11 @@ try:
         after_batch=json.loads(d.value.path().read_text(encoding='utf-8'))
         assert after_batch['stock']['90002']==90172
         assert after_batch['individuals'][0]['appendTargets']==[2,None,10,None,None]
+        assert after_batch['individuals'][1]['append']==[10,0,None,3,1]
+        page.once('dialog',lambda d:d.accept())
+        page.locator('#undoImport').click()
+        expect(assignment).to_have_value(second_id)
+        assert exported_plan()['individuals'][1]['append']==[None]*5
         print('PASS append level and coin candidates, portrait references, duplicate capture review and per-copy planner import')
         page.goto(origin+'/dist/skills.html')
         page.locator('#skillMode').select_option('append')
@@ -570,12 +670,33 @@ try:
         assignment=page.locator('#skillAssignments select').first
         expect(assignment).to_have_value('')
         assignment.select_option(assignment.locator('option').last.get_attribute('value'))
-        page.once('dialog',lambda d:d.accept())
         page.locator('#applySkills').click()
+        page.locator('#applyChanges').click()
         expect(page.locator('#skillImportStatus')).to_contain_text('反映しました')
         expect(second.nth(0)).to_have_value('0')
         expect(second.nth(1)).to_have_value('')
         print('PASS exchange portrait and slot review, local catalog icon import, and confirmed-only planner import')
+        # Old, indented 4,096-entry exports exceed the former 12 MiB reader.
+        refs=[{'id':'99','variant':'a'*64+':'+str(i),'label':'99','sourceSha256':'a'*64,
+               'feature':{'hash':'0'*64,'rgb':[255]*192}} for i in range(4096)]
+        for kind,screen,field,status,save in [
+            ('item','count','itemRefsFile','itemRefStatus','saveItemRefs'),
+            ('servant','skills','servantRefsFile','servantRefStatus','saveServantRefs'),
+        ]:
+            page.goto(origin+'/dist/'+screen+'.html')
+            indent=json.dumps({'schemaVersion':1,'kind':kind,'references':refs},indent=2).encode()
+            assert len(indent)>12*1024*1024
+            page.locator('#'+field).set_input_files({**json_input({}),'buffer':indent})
+            expect(page.locator('#'+status)).to_contain_text('4096件')
+            with page.expect_download() as d:
+                page.locator('#'+save).click()
+            packed=d.value.path().read_bytes()
+            assert len(packed)<12*1024*1024
+            assert json.loads(packed)['legacy' if kind=='servant' else 'references']==refs
+            page.reload()
+            page.locator('#'+field).set_input_files({**json_input({}),'buffer':packed})
+            expect(page.locator('#'+status)).to_contain_text('4096件')
+        print('PASS full face/item libraries round-trip in old and new JSON')
         page.goto(origin+'/dist/lab.html')
         assert all(u.startswith(origin+'/') or u.startswith('blob:') for u in requests),requests
         print('PASS browser JSON preview, download, warning block; zero external requests during private processing')

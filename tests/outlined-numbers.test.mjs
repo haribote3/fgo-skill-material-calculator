@@ -272,8 +272,16 @@ function coinMask(text, dx = 0, dy = 0) {
     '101101111001001', '111100111001111', '111100111101111', '111001001001001',
     '111101111101111', '111101111001111',
   ];
-  for (const [slot, digit] of [...text].reverse().entries()) {
-    const center = Math.round(width - 16 - slot * 10.5);
+  let xCenter = width - 16;
+  for (const digit of [...text].reverse()) {
+    const center = Math.round(xCenter);
+    if (digit === ',') {
+      for (let y = 111; y <= 115; y++) for (let x = 0; x < 2; x++)
+        white[(y + dy) * width + center + dx + x] = 1;
+      xCenter -= 5;
+      continue;
+    }
+    xCenter -= 10.5;
     for (const [i, value] of [...patterns[Number(digit)]].entries()) {
       if (value !== '1') continue;
       const x = center - 2 + i % 3 * 2 + dx, y = 105 + Math.floor(i / 3) * 2 + dy;
@@ -423,4 +431,20 @@ test('normal level ten stays readable when the strip contains background near it
     for (let x = 91; x <= 108; x++) query.white[y * query.width + x] = 1;
   }
   assert.deepEqual(suggestOutlinedRow(query, 'normal', pack.examples), levels);
+});
+
+test('coin recognition rejects truncated prefixes, including when the comma is unknown', () => {
+  const examples = ['123', '456', '789', '90'].flatMap(text => trainOutlinedCoins(coinMask(text), text));
+  const digits = addOutlinedCoins(emptyOutlineCoins(), examples);
+  const full = addOutlinedCoins(digits, trainOutlinedCoins(coinMask('5,678'), '5,678'));
+  for (const value of ['1,247', '1,234', '4,321', '9,876', '12,345', '5,432', '10,988']) {
+    for (const [dx,dy] of [[0,0],[-2,2],[2,-2]]) {
+      const sample = coinMask(value,dx,dy);
+      assert.equal(suggestOutlinedCoins(sample, digits), null, value);
+      assert.equal(suggestOutlinedCoins(sample, full), value);
+      assert.equal(suggestOutlinedCoins(sample, full, 80), null);
+    }
+  }
+  assert.equal(suggestOutlinedCoins(coinMask('247'), digits, 90), null);
+  assert.equal(suggestOutlinedCoins(coinMask('47'), digits, 90), '47');
 });

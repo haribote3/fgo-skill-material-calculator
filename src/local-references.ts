@@ -29,7 +29,7 @@ export function candidateIds(feature: Feature, refs: Reference[]) {
 }
 
 export function downloadJson(data: unknown, filename: string) {
-  const url = URL.createObjectURL(new Blob([JSON.stringify(data, null, 2)], { type: 'application/json' }));
+  const url = URL.createObjectURL(new Blob([JSON.stringify(data)], { type: 'application/json' }));
   const link = document.createElement('a');
   link.href = url;
   link.download = filename;
@@ -37,11 +37,25 @@ export function downloadJson(data: unknown, filename: string) {
   setTimeout(() => URL.revokeObjectURL(url), 1_000);
 }
 
+// Allow legacy indented libraries (4,096 entries), including escaped labels.
+// Schema validators still limit the number and dimensions of stored samples.
+export const jsonLimitMiB = {
+  references: 24, templates: 8, learning: 64, plan: 16, report: 12,
+  catalog: 32, skillBatch: 2, stockPatch: 1,
+} as const;
+
+export async function readLocalJson(file: File | undefined, kind: keyof typeof jsonLimitMiB): Promise<unknown> {
+  const limit = jsonLimitMiB[kind];
+  if (!file || file.size > limit * 1024 * 1024) throw new Error('JSONを選択してください（' + limit + ' MiB以内）');
+  const text = await file.text();
+  try { return JSON.parse(text); }
+  catch { throw new Error('JSONの形式が正しくありません'); }
+}
+
 export async function loadImageReferences(input: HTMLInputElement, kind: 'servant' | 'item') {
   const file = input.files?.[0];
   input.value = '';
-  if (!file || file.size > 12 * 1024 * 1024) throw new Error('参照JSONを選択してください（12 MiB以内）');
-  const pack = JSON.parse(await file.text());
+  const pack = await readLocalJson(file, 'references') as {schemaVersion?: unknown; kind?: unknown; references?: unknown};
   if (pack?.schemaVersion !== 1 || pack.kind !== kind) throw new Error('照合対象と参照JSONの種類が異なります');
   return validateLibrary(pack.references);
 }

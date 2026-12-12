@@ -1,5 +1,5 @@
 import { emptyPlan, isInventoryReviewItem, isSkillMaterial, materialOrder, type Individual, type Plan } from './material-core.js';
-import { downloadJson, imageDigest } from './local-references.js';
+import { downloadJson, imageDigest, readLocalJson } from './local-references.js';
 import { isId } from './recognition-core.js';
 import { AtlasData, applySkillReadings, atlasFaceCollectionNo, classifyFaceFilename, highestSkillLevels, newServant, readWorkflow, saveWorkflow, servantClassRank, servantDirectoryLabels, servantDisplayName, servantLabel, skillModes, slotCount, workflowPlan, type NamedEntry, type Result, type SkillMode, type SkillScope } from './workflow-data.js';
 import { emptyLearning, faceIconReference, inspectScreenshot, keepFaceLearning, learnRow, loadLearning, mergeLearning, savedServantReferences, type Capture, type Reading } from './workflow-images.js';
@@ -1537,8 +1537,7 @@ on('readingExamplesIn', 'change', async () => {
   input.value = '';
   if (!file) return;
   try {
-    if (file.size > 12 * 1024 * 1024) throw new Error('JSONは12 MiB以内です。');
-    const examples = parseRecognitionExamples(JSON.parse(await file.text()));
+    const examples = parseRecognitionExamples(await readLocalJson(file, 'learning'));
     await applyVerifiedLearning(examples);
     await refreshVerifiedLearning();
     if (typeof BroadcastChannel === 'undefined' && (examples.servants.length || examples.legacyServants.length)) {
@@ -1603,8 +1602,7 @@ on('servantRefsIn', 'change', async () => {
   input.value = '';
   if (!file) return;
   try {
-    if (file.size > 12 * 1024 * 1024) throw new Error('参照JSONは12 MiB以内です。');
-    const added = await addServantReferences(validateServantReferences(JSON.parse(await file.text())));
+    const added = await addServantReferences(validateServantReferences(await readLocalJson(file, 'references')));
     if (added !== undefined) setStatus('servantRefsStatus', `サーヴァントの参照を${added}件追加しました。`);
   } catch (error) {
     setStatus('servantRefsStatus', `参照JSONを取り込めませんでした。${errorText(error)}`, true);
@@ -1616,9 +1614,7 @@ on('backupIn', 'change', async () => {
   if (!file)
     return;
   try {
-    if (file.size > 8 * 1024 * 1024)
-      throw new Error('計画JSONは8 MiB以内です。');
-    const next = workflowPlan(JSON.parse(await file.text()));
+    const next = workflowPlan(await readLocalJson(file, 'plan'));
     if (!confirm('現在の計画を、このJSONで置き換えますか？'))
       return;
     plan = next;

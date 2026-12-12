@@ -863,5 +863,27 @@ export function suggestOutlinedCoins(outline: Outline, pack: OutlineCoinPack, le
   }
   const [best, second] = [...candidates].sort((a, b) => a[1] - b[1]);
   const margin = best && second && best[0].length > second[0].length && best[0].endsWith(second[0]) ? .035 : .055;
-  return best && (!second || second[1] - best[1] >= margin) ? best[0] : null;
+  if (!best || (second && second[1] - best[1] < margin)) return null;
+
+  // Recheck the original line independently of the trim and the greedy stop.
+  // The sparse comma can be skipped entirely, especially without a template.
+  // An ink count alone also rejects portraits, so require a digit-shaped match
+  // within the normal search window (anchor ±2 and per-glyph ±2/±1).
+  const hasDigit = (x: number, extra: number) => {
+    for (let dx = -2; dx <= extra; dx++) for (let dy = -3; dy <= 3; dy++) {
+      const scores = scoresAt(x + dx, 109 + dy);
+      // Slightly stricter than the .425 mean for a whole number: this is one
+      // glyph in isolation, without support from its neighbours.
+      if (scores.some((score, i) => known[i] !== ',' && score <= .40)) return true;
+    }
+    return false;
+  };
+  const anchor = coinAnchor(outline);
+  const hundreds = anchor - 2 * coinAdvance('0');
+  const thousands = hundreds - coinAdvance('0') - coinAdvance(',');
+  const digits = best[0].replace(',', '').length;
+  if (digits === 2 && hasDigit(hundreds, 2)) return null;
+  if (digits <= 3 && hasDigit(thousands, 4)) return null;
+  if (digits === 4 && hasDigit(thousands - coinAdvance('0'), 4)) return null;
+  return best[0];
 }

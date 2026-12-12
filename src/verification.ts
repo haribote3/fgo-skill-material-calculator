@@ -1,4 +1,4 @@
-import { downloadJson, imageDigest } from './local-references.js';
+import { downloadJson, imageDigest, readLocalJson } from './local-references.js';
 import { isId } from './recognition-core.js';
 import { emptyServantReferences, validateServantReferences } from './servant-references.js';
 import { combineMaterialNames, materialNameMatches, readMaterialName, startMaterialNameOcr } from './material-name-ocr.js';
@@ -1132,10 +1132,6 @@ async function importScreens(files: File[]) {
   }
 }
 
-async function readJson(file: File) {
-  if (file.size > 12 * 1024 * 1024) throw new Error('JSONは12 MiB以内です。');
-  return JSON.parse(await file.text()) as unknown;
-}
 function jsonInput(id: string, read: (data: unknown) => Promise<void>) {
   const input = el<HTMLInputElement>(id);
   input.onchange = async () => {
@@ -1144,7 +1140,7 @@ function jsonInput(id: string, read: (data: unknown) => Promise<void>) {
     if (!file || busy) return;
     setBusy(true);
     try {
-      await read(await readJson(file));
+      await read(await readLocalJson(file, id === 'auditRefs' ? 'references' : 'report'));
     } catch (error) {
       status(errorMessage(error));
     } finally {

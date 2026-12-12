@@ -1,6 +1,6 @@
 import { W, H, detectLayout, supportedAspect } from './layout-core.js';
 import { isId, type Rect } from './recognition-core.js';
-import { downloadJson, imageDigest, localImageFeature } from './local-references.js';
+import { downloadJson, readLocalJson, imageDigest, localImageFeature } from './local-references.js';
 import { atlasPortraitRegion, emptyServantReferences, exchangePortraitRegions, portraitRegion, rankServantReferences, registerServantReference, validateServantReferences,
   type PortraitFeatures, type ServantCandidate } from './servant-references.js';
 import { suggestOverlap, type Capture, type Mode } from './overlap.js';
@@ -106,6 +106,21 @@ function recropCoin(coin: Coins) {
   ctx.drawImage(raw, trim, 0, width, raw.height, 4, 2, Math.round(width * 1.2), 26);
   try {
     coin.glyphs = extractCountGlyphs(ctx.getImageData(0, 0, DIGIT_W, DIGIT_H).data);
+    if (!coin.outline && trim > 0) {
+      // In box mode the slider actually removes pixels. Compare against the
+      // untrimmed line when it also segments as a complete number.
+      const original = document.createElement('canvas');
+      original.width = DIGIT_W;
+      original.height = DIGIT_H;
+      const full = original.getContext('2d')!;
+      full.drawImage(raw, 0, 0, raw.width, raw.height, 4, 2, Math.round(raw.width * 1.2), 26);
+      try {
+        const all = extractCountGlyphs(full.getImageData(0, 0, DIGIT_W, DIGIT_H).data);
+        if (all.length > coin.glyphs.length) coin.glyphs = null;
+      } catch {
+        // Icons and labels may prevent segmentation before manual trimming.
+      }
+    }
   } catch {
     coin.glyphs = null;
   }
@@ -450,10 +465,19 @@ function suggest() {
 function updateCoinStatus() {
   if (format === 'slash') {
     const missing = [...'0123456789'].filter((digit) => !outlinedCoins.examples.some((example) => example.char === digit));
-    say('coinStatus', `${outlinedCoins.examples.length}件 ／ 不足数字 ${missing.join('、') || 'なし'}`);
+    const comma = outlinedCoins.examples.some(example => example.char === ',') ? '' : ' ／ カンマ未登録';
+    say('coinStatus', `${outlinedCoins.examples.length}件 ／ 不足数字 ${missing.join('、') || 'なし'}${comma}`);
   } else {
     say('coinStatus', `${coinPack.templates.length}件 ／ 不足文字 ${templateCoverage(coinPack).join('、') || 'なし'}`);
   }
+}
+
+function coinTemplatesChanged() {
+  for (const image of images) for (const {coins} of image.cards) {
+    if (coins) coins.candidate = null;
+  }
+  updateCoinStatus();
+  render();
 }
 
 function trainCoins() {
@@ -462,15 +486,13 @@ function trainCoins() {
       coins?.outline && coins.confirmed ? trainOutlinedCoins(coins.outline, coins.text) : []));
     if (!additions.length) throw new Error('確認済みコインの表示から数字を切り出せませんでした');
     outlinedCoins = addOutlinedCoins(outlinedCoins, additions);
-    updateCoinStatus();
-    refreshControls();
+    coinTemplatesChanged();
     return;
   }
   const examples = images.flatMap((image) => image.cards.flatMap(({ coins }) =>
     coins?.glyphs && coins.confirmed ? trainCount(coins.glyphs, coins.text, image.sha) : []));
   coinPack = mergeTemplates(coinPack, examples);
-  say('coinStatus', `${coinPack.templates.length}件 ／ 不足文字 ${templateCoverage(coinPack).join('、') || 'なし'}`);
-  refreshControls();
+  coinTemplatesChanged();
 }
 
 function suggestCoins() {
@@ -589,8 +611,7 @@ el('skillTemplateFile').addEventListener('change', () => run('skillTemplateStatu
   const input = el<HTMLInputElement>('skillTemplateFile');
   const file = input.files?.[0];
   input.value = '';
-  if (!file || file.size > 2 * 1024 * 1024) throw new Error('テンプレートJSONを選択してください（2 MiB 以内）');
-  const inputPack = JSON.parse(await file.text());
+  const inputPack = await readLocalJson(file, 'templates');
   if (format === 'slash') {
     const next = validateOutlinePack(inputPack, mode);
     if (outlinePacks[mode].examples.length && !confirm('現在の右寄せ表示のテンプレートを置き換えますか？')) return;
@@ -609,8 +630,7 @@ el('coinTemplateFile').addEventListener('change', () => run('coinStatus', async 
   const input = el<HTMLInputElement>('coinTemplateFile');
   const file = input.files?.[0];
   input.value = '';
-  if (!file || file.size > 8 * 1024 * 1024) throw new Error('コインのテンプレートJSONを選択してください');
-  const inputPack = JSON.parse(await file.text());
+  const inputPack = await readLocalJson(file, 'templates');
   if (format === 'slash') {
     const next = validateOutlineCoins(inputPack);
     if (outlinedCoins.examples.length && !confirm('現在の右寄せコイン用テンプレートを置き換えますか？')) return;
@@ -620,16 +640,13 @@ el('coinTemplateFile').addEventListener('change', () => run('coinStatus', async 
     if (coinPack.templates.length && !confirm('現在のコイン用テンプレートを置き換えますか？')) return;
     coinPack = next;
   }
-  for (const image of images) for (const card of image.cards) if (card.coins) card.coins.candidate = null;
-  say('coinStatus', `${coinPack.templates.length}件 ／ 不足文字 ${templateCoverage(coinPack).join('、') || 'なし'}`);
-  render();
+  coinTemplatesChanged();
 }));
 el('servantRefsFile').addEventListener('change', () => run('servantRefStatus', async () => {
   const field = el<HTMLInputElement>('servantRefsFile');
   const file = field.files?.[0];
   field.value = '';
-  if (!file || file.size > 12 * 1024 * 1024) throw new Error('参照JSONを選択してください（12 MiB以内）');
-  const next = validateServantReferences(JSON.parse(await file.text()));
+  const next = validateServantReferences(await readLocalJson(file, 'references'));
   if (referenceCount() && !confirm('現在のサーヴァント参照を置き換えますか？')) return;
   applyServantReferences(next);
 }));

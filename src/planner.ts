@@ -1,3 +1,5 @@
+import {reviewChanges} from './plan-review.js';
+import {downloadJson as download, readLocalJson, type jsonLimitMiB} from './local-references.js';
 import {stockEntriesForImport} from './stock-import.js';
 import {openPlannerDb, PLANNER_ENTRY, PLANNER_STORE} from './planner-storage.js';
 import {prepareSkillImport, validateSkillBatch, type SkillBatch} from './skill-import.js';
@@ -6,8 +8,12 @@ const el=<T extends HTMLElement>(id:string)=>document.getElementById(id) as T;
 const msg=(id:string,s:string)=>{el(id).textContent=s;};
 let catalog:Catalog|null=null,plan:Plan=emptyPlan(),result:ReturnType<typeof calculate>|null=null,busy=false;
 const fmt=(x:number|null)=>x===null?'未確認':x.toLocaleString('ja-JP');
-function download(data:unknown,name:string){const url=URL.createObjectURL(new Blob([JSON.stringify(data,null,2)],{type:'application/json'}));const a=document.createElement('a');a.href=url;a.download=name;a.click();setTimeout(()=>URL.revokeObjectURL(url),1000);}
-async function readFile(id:string,max:number){const f=el<HTMLInputElement>(id).files?.[0];if(!f||f.size>max)throw new Error('ファイル未選択または容量超過');const buf=await f.arrayBuffer();return {value:JSON.parse(new TextDecoder().decode(buf).replace(/^\uFEFF/,'')),sha:[...new Uint8Array(await crypto.subtle.digest('SHA-256',buf))].map(x=>x.toString(16).padStart(2,'0')).join('')};}
+function readFile(id: string, kind: keyof typeof jsonLimitMiB) {
+  const input = el<HTMLInputElement>(id);
+  const file = input.files?.[0];
+  input.value = '';
+  return readLocalJson(file, kind);
+}
 function markDirty(){result=null;el<HTMLButtonElement>('exportResult').disabled=true;el('materialResults').replaceChildren();msg('calculationDetails','');msg('calculationStatus','変更しました。再計算してください。');}
 function opt(value:string,label:string){const o=document.createElement('option');o.value=value;o.textContent=label;return o;}
 function fillLevels(select:HTMLSelectElement,current:boolean,normal:boolean,value:Level){
@@ -44,7 +50,11 @@ function renderIndividuals(){
     }
     const del=document.createElement('button');del.textContent='この個体を削除';del.addEventListener('click',()=>{if(!confirm('この個体の登録・目標を削除しますか？'))return;plan.individuals=plan.individuals.filter(x=>x.individualId!==person.individualId);markDirty();renderIndividuals();});block.append(del);root.append(block);
   }
-  if (pendingSkills) showSkillAssignments(pendingSkills);
+  if (pendingSkills) {
+    const selected = assignmentFields().map(field => field.value);
+    showSkillAssignments(pendingSkills);
+    assignmentFields().forEach((field, i) => { field.value = selected[i] ?? ''; });
+  }
   msg('planStatus',`登録個体数: ${plan.individuals.length}（確認済みの個体のみ登録してください）`);
 }
 function renderQp(){el<HTMLInputElement>('ownedQp').value=plan.qp===null?'':String(plan.qp);}
@@ -55,7 +65,14 @@ function applyBulk(){if(plan.individuals.length&&!confirm('全個体の通常・
   const n=selectedLevel(el<HTMLSelectElement>('bulkNormal').value),a=selectedLevel(el<HTMLSelectElement>('bulkAppend').value);
   for(const p of plan.individuals){p.normalTargets.fill(n);p.appendTargets.fill(a);}markDirty();renderIndividuals();
 }
-function numericInput(v:string):number|null{if(v==='')return null;const n=Number(v);if(!/^\d+$/.test(v)||!Number.isSafeInteger(n)||n<0)throw new Error('0以上の整数を指定してください');return n;}
+function numericInput(input: HTMLInputElement): number | null {
+  if (input.validity.badInput) throw new Error('入力中の数値を確認してください');
+  const v = input.value;
+  if (v === '') return null;
+  const n = Number(v);
+  if (!/^\d+$/.test(v) || !Number.isSafeInteger(n)) throw new Error('0以上の整数を指定してください');
+  return n;
+}
 function table(headers:string[],rows:string[][]){const t=document.createElement('table');t.className='candidate-table';const head=document.createElement('tr');for(const h of headers){const th=document.createElement('th');th.textContent=h;head.append(th);}t.append(head);for(const row of rows){const tr=document.createElement('tr');for(const v of row){const td=document.createElement('td');td.textContent=v;tr.append(td);}t.append(tr);}return t;}
 function showResult(){
   if(!result)return;const r=result,root=el('materialResults');root.replaceChildren();
@@ -71,52 +88,164 @@ function showResult(){
   msg('calculationDetails',JSON.stringify({issues:r.issues,breakdown:r.breakdown,scope:'指定された通常・アペンド目標のみ。再臨や切替等は含まない。'},null,2));el<HTMLButtonElement>('exportResult').disabled=false;
 }
 function captureStock(){
-  const stock={...plan.stock},qp=numericInput(el<HTMLInputElement>('ownedQp').value);
-  for(const input of el('stockInputs').querySelectorAll<HTMLInputElement>('input[data-item-id]'))stock[input.dataset.itemId!]=numericInput(input.value);
+  const stock={...plan.stock},qp=numericInput(el<HTMLInputElement>('ownedQp'));
+  for(const input of el('stockInputs').querySelectorAll<HTMLInputElement>('input[data-item-id]'))stock[input.dataset.itemId!]=numericInput(input);
   // Preserve individual object/array identity: existing DOM controls are bound to these arrays.
   const validated=validatePlan({...plan,stock,qp});plan.stock=validated.stock;plan.qp=validated.qp;
 }
 async function guarded(status:string,fn:()=>Promise<void>){if(busy)return;busy=true;const root=document.querySelector('main')!;root.inert=true;try{await fn();}catch(e){msg(status,String(e));}finally{busy=false;root.inert=false;}}
 async function atlas(){
   const allowed=el<HTMLTextAreaElement>('allowedIds').value.trim().split(/[\s,、]+/).filter(Boolean),version=el<HTMLInputElement>('atlasVersion').value.trim();
-  const f=await readFile('atlasFile',256*1024*1024);const c=normalizeAtlasCatalog(f.value,allowed,version,f.sha);
+  const file = el<HTMLInputElement>('atlasFile').files?.[0];
+  if (!file || file.size > 256 * 1024 * 1024) throw new Error('Atlasデータは256 MiB以内で選択してください');
+  const buffer = await file.arrayBuffer();
+  const digest = await crypto.subtle.digest('SHA-256', buffer);
+  const sha = [...new Uint8Array(digest)].map(x => x.toString(16).padStart(2, '0')).join('');
+  const c = normalizeAtlasCatalog(JSON.parse(new TextDecoder().decode(buffer)), allowed, version, sha);
   if(catalog&&!confirm('素材マスタを置き換えますか？ 育成計画は維持します。'))return;
   captureStock();setCatalog(c);
 }
+let previous: {plan: Plan; catalog: Catalog | null; batch: SkillBatch | null; assignments: string[]} | undefined;
+
+function assignmentFields() {
+  return [...el('skillAssignments').querySelectorAll<HTMLSelectElement>('select')];
+}
+
+function rememberPlan() {
+  previous = {plan: structuredClone(plan), catalog, batch: pendingSkills,
+    assignments: assignmentFields().map(field => field.value)};
+  el('undoImport').hidden = false;
+}
+
+function clearAssignments() {
+  pendingSkills = null;
+  msg('skillImportStatus', '');
+  el('skillAssignments').replaceChildren();
+  el<HTMLButtonElement>('applySkills').disabled = true;
+}
+
+function replacePlan(next: Plan, master: Catalog | null, question: string, replaceMaster = false) {
+  captureStock();
+  const hasData = plan.individuals.length || plan.qp !== null || Object.keys(plan.stock).length ||
+    pendingSkills || (replaceMaster && catalog);
+  if (hasData && !confirm(question)) return false;
+  if (hasData || previous) rememberPlan();
+  clearAssignments();
+  msg('stockImportStatus', '');
+  plan = next;
+  if (replaceMaster && master) setCatalog(master);
+  else {
+    el('stockInputs').replaceChildren();
+    markDirty();
+    renderIndividuals();
+    renderQp();
+  }
+  return true;
+}
+
+el('undoImport').addEventListener('click', () => {
+  if (!previous || !confirm('直前の読み込み前に戻しますか？ 読み込み後の編集内容は失われます。')) return;
+  clearAssignments();
+  const {batch, assignments} = previous;
+  plan = previous.plan;
+  catalog = previous.catalog;
+  previous = undefined;
+  el('undoImport').hidden = true;
+  if (catalog) setCatalog(catalog);
+  else {
+    el('servantSelect').replaceChildren(opt('', '種類を選択'));
+    for (const id of ['saveCatalog','calculate','saveLocal','addIndividual']) el<HTMLButtonElement>(id).disabled = true;
+    msg('masterStatus', 'マスタ未設定');
+    msg('masterIssues', '');
+    el('stockInputs').replaceChildren();
+    markDirty();
+    renderIndividuals();
+    renderQp();
+  }
+  if (batch) {
+    pendingSkills = batch;
+    showSkillAssignments(batch);
+    assignmentFields().forEach((field, i) => { field.value = assignments[i] ?? ''; });
+  }
+  msg('skillImportStatus', batch ? '反映先の選択を復元しました' : '');
+  msg('stockImportStatus', '');
+  msg('persistenceStatus', '読み込み前に戻しました');
+});
+
 function demo(){
-  if((catalog||plan.individuals.length)&&!confirm('現在の画面のデータを架空のサンプルで置き換えますか？ 保存済みデータは変更しません。'))return;
   const item={id:90001,name:'架空素材A',type:'skillLvUp'},coin={id:90002,name:'架空コイン',type:'svtCoin'};
   const steps=Object.fromEntries(Array.from({length:9},(_,i)=>[String(i+1),{qp:(i+1)*1000,items:[{item,amount:i+1}]}]));
   const raw={id:900001,collectionNo:90001,name:'架空サーヴァント',skillMaterials:steps,appendSkillMaterials:steps,coin:{item:coin},appendPassive:Array.from({length:5},(_,i)=>({num:100+i,unlockMaterials:[{item:coin,amount:120}]}))};
-  plan=validatePlan({schemaVersion:1,individuals:[{individualId:'demo-1',collectionNo:'90001',normal:[1,9,10],append:[0,1,9,10,0],normalTargets:[3,10,10],appendTargets:[2,null,10,null,null]}],stock:{90001:5,90002:100},qp:5000});
-  setCatalog(normalizeAtlasCatalog(raw,[90001],'SYNTHETIC DEMO','0'.repeat(64)));runCalculation();
+  const demoPlan=validatePlan({schemaVersion:1,individuals:[{individualId:'demo-1',collectionNo:'90001',normal:[1,9,10],append:[0,1,9,10,0],normalTargets:[3,10,10],appendTargets:[2,null,10,null,null]}],stock:{90001:5,90002:100},qp:5000});
+  const demoMaster = normalizeAtlasCatalog(raw,[90001],'SYNTHETIC DEMO','0'.repeat(64));
+  if (replacePlan(demoPlan, demoMaster, '編集中のデータをサンプルで置き換えますか？', true)) runCalculation();
 }
 function runCalculation(){try{if(!catalog)throw new Error('マスタが必要です');captureStock();result=calculate(catalog,plan);showResult();}catch(e){markDirty();msg('calculationStatus',String(e));}}
 async function local(mode:'save'|'load'|'clear'){
   if(mode==='save'){if(!catalog)throw new Error('マスタが必要です');captureStock();}
   if(mode==='clear'&&!confirm('このブラウザの保存データを削除しますか？ 画面上の編集中データは残ります。'))return;
-  if(mode==='load'&&(catalog||plan.individuals.length)&&!confirm('編集中のデータを保存内容で置き換えますか？'))return;
   const db=await openPlannerDb();try{const t=db.transaction(PLANNER_STORE,mode==='load'?'readonly':'readwrite'),s=t.objectStore(PLANNER_STORE);let value:unknown;
     const done=new Promise<void>((resolve,reject)=>{t.oncomplete=()=>resolve();t.onabort=()=>reject(t.error);t.onerror=()=>reject(t.error);});
     if(mode==='save')s.put({catalog,plan},PLANNER_ENTRY);else if(mode==='clear')s.delete(PLANNER_ENTRY);else{const r=s.get(PLANNER_ENTRY);r.onsuccess=()=>{value=r.result;};}await done;
-    if(mode==='load'){if(!value){msg('persistenceStatus','保存データなし');return;}const v=value as {catalog:unknown;plan:unknown},c=validateCatalog(v.catalog),p=validatePlan(v.plan);plan=p;setCatalog(c);msg('persistenceStatus','保存内容を復元しました');}else msg('persistenceStatus',mode==='save'?'保存しました':'保存内容を削除しました');
+    if (mode === 'load') {
+      if (!value) {
+        msg('persistenceStatus', '保存データなし');
+        return;
+      }
+      const entry = value as {catalog: unknown; plan: unknown};
+      const master = validateCatalog(entry.catalog);
+      const restored = validatePlan(entry.plan);
+      if (replacePlan(restored, master, '編集中のデータを保存内容で置き換えますか？', true))
+        msg('persistenceStatus', '保存内容を復元しました');
+    } else {
+      msg('persistenceStatus', mode === 'save' ? '保存しました' : '保存内容を削除しました');
+    }
   }finally{db.close();}
 }
 el('importAtlas').addEventListener('click',()=>guarded('masterStatus',atlas));
-el('catalogFile').addEventListener('change',()=>guarded('masterStatus',async()=>{const f=await readFile('catalogFile',32*1024*1024),c=validateCatalog(f.value);if(catalog&&!confirm('素材マスタを置き換えますか？'))return;captureStock();setCatalog(c);}));
-el('planFile').addEventListener('change',()=>guarded('persistenceStatus',async()=>{const f=await readFile('planFile',16*1024*1024),p=validatePlan(f.value);if(plan.individuals.length&&!confirm('現在の育成計画を置き換えますか？'))return;plan=p;el('stockInputs').replaceChildren();markDirty();renderIndividuals();renderQp();msg('persistenceStatus','育成計画を読み込みました');}));
-el('stockPatchFile').addEventListener('change',()=>guarded('stockImportStatus',async()=>{
-  const f=await readFile('stockPatchFile',1024*1024),entries=stockEntriesForImport(f.value);captureStock();
-  const diff=entries.filter(r=>plan.stock[r.id]!==r.count);
-  if(!diff.length){sayStock('変更なし');return;}
-  const preview=diff.slice(0,20).map(r=>`${r.id}: ${plan.stock[r.id]??'未確認'} → ${r.count}`).join('\n');
-  if(!confirm(`${diff.length}件の所持数を反映しますか？\n${preview}${diff.length>20?'\n（以下省略）':''}`)){sayStock('反映を中止しました');return;}
-  for(const row of diff)plan.stock[row.id]=row.count;
-  for(const input of el('stockInputs').querySelectorAll<HTMLInputElement>('input[data-item-id]'))if(Object.hasOwn(plan.stock,input.dataset.itemId!))input.value=String(plan.stock[input.dataset.itemId!]??'');
-  markDirty();sayStock(`${diff.length}件の確認済み所持数を反映しました。再計算してください。`);
+el('catalogFile').addEventListener('change', () => guarded('masterStatus', async () => {
+  const next = validateCatalog(await readFile('catalogFile', 'catalog'));
+  if (catalog && !confirm('素材マスタを置き換えますか？')) return;
+  captureStock();
+  setCatalog(next);
 }));
-function sayStock(s:string){msg('stockImportStatus',s);}
+el('planFile').addEventListener('change', () => guarded('persistenceStatus', async () => {
+  const next = validatePlan(await readFile('planFile', 'plan'));
+  if (replacePlan(next, catalog, '編集中の育成計画・所持数・QPを置き換えますか？'))
+    msg('persistenceStatus', '育成計画を読み込みました');
+}));
 
+async function applyChanges(next: Plan, status: string) {
+  const review = await reviewChanges(plan, next, catalog);
+  if (!review) {
+    msg(status, '変更なし');
+    return;
+  }
+  if (!review.count) {
+    msg(status, '反映を中止しました');
+    return;
+  }
+  rememberPlan();
+  if (status === 'skillImportStatus') {
+    plan = review.plan;
+    clearAssignments();
+    renderIndividuals();
+  } else {
+    plan.stock = review.plan.stock;
+  }
+  for (const input of el('stockInputs').querySelectorAll<HTMLInputElement>('input[data-item-id]'))
+    input.value = String(plan.stock[input.dataset.itemId!] ?? '');
+  markDirty();
+  msg(status, `${review.count}件を反映しました。再計算してください。`);
+}
+
+el('stockPatchFile').addEventListener('change', () => guarded('stockImportStatus', async () => {
+  const entries = stockEntriesForImport(await readFile('stockPatchFile', 'stockPatch'));
+  captureStock();
+  const next = structuredClone(plan);
+  for (const row of entries) next.stock[row.id] = row.count;
+  await applyChanges(next, 'stockImportStatus');
+}));
 let pendingSkills: SkillBatch | null = null;
 function showSkillAssignments(batch: SkillBatch) {
   const root = el('skillAssignments');
@@ -140,44 +269,22 @@ function showSkillAssignments(batch: SkillBatch) {
   el<HTMLButtonElement>('applySkills').disabled = !plan.individuals.length;
 }
 el('skillBatchFile').addEventListener('change', () => guarded('skillImportStatus', async () => {
-  pendingSkills = null;
-  el('skillAssignments').replaceChildren();
-  el<HTMLButtonElement>('applySkills').disabled = true;
-  try {
-    const { value } = await readFile('skillBatchFile', 1024 * 1024);
-    const batch = validateSkillBatch(value);
-    pendingSkills = batch;
-    showSkillAssignments(batch);
-    msg('skillImportStatus', `${batch.entries.length}件。反映先の個体を選択してください。`);
-  } finally {
-    el<HTMLInputElement>('skillBatchFile').value = '';
-  }
+  const batch = validateSkillBatch(await readFile('skillBatchFile', 'skillBatch'));
+  if (pendingSkills && !confirm('選択中の反映先を新しいスキルデータで置き換えますか？')) return;
+  pendingSkills = batch;
+  showSkillAssignments(batch);
+  msg('skillImportStatus', `${batch.entries.length}件。反映先の個体を選択してください。`);
 }));
 el('applySkills').addEventListener('click', () => guarded('skillImportStatus', async () => {
   if (!pendingSkills) return;
-  const selected = [...el('skillAssignments').querySelectorAll<HTMLSelectElement>('select')].map((select) => select.value || null);
+  const selected = assignmentFields().map((select) => select.value || null);
   if (!selected.some((id) => id !== null)) throw new Error('反映先の個体を選択してください');
   captureStock();
   const update = prepareSkillImport(plan, catalog, pendingSkills, selected);
-  if (!update.changes.length) { msg('skillImportStatus', '変更なし'); return; }
-  const preview = update.changes.slice(0, 20).join('\n');
-  if (!confirm(`${update.changes.length}件の変更を反映しますか？\n${preview}${update.changes.length > 20 ? '\n（以下省略）' : ''}`)) {
-    msg('skillImportStatus', '反映を中止しました');
-    return;
-  }
-  plan = update.plan;
-  pendingSkills = null;
-  for (const input of el('stockInputs').querySelectorAll<HTMLInputElement>('input[data-item-id]')) {
-    input.value = String(plan.stock[input.dataset.itemId!] ?? '');
-  }
-  el('skillAssignments').replaceChildren();
-  el<HTMLButtonElement>('applySkills').disabled = true;
-  markDirty();
-  renderIndividuals();
-  msg('skillImportStatus', `${update.changes.length}件を反映しました。再計算してください。`);
+  await applyChanges(update.plan, 'skillImportStatus');
 }));
 
-el('demoPlanner').addEventListener('click',demo);
+el('demoPlanner').addEventListener('click', () => guarded('planStatus', async () => demo()));
 el('saveCatalog').addEventListener('click',()=>{if(catalog)download(catalog,'fgo-atlas-catalog.json');});
 el('addIndividual').addEventListener('click',addIndividual);
 el('bulkApply').addEventListener('click',applyBulk);

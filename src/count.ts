@@ -1,4 +1,4 @@
-import {addLocalReference,candidateIds,imageDigest,loadImageReferences,localImageFeature} from './local-references.js';
+import {downloadJson as save,readLocalJson,addLocalReference,candidateIds,imageDigest,loadImageReferences,localImageFeature} from './local-references.js';
 import type {Feature,Reference} from './recognition-core.js';
 import {mergeStockPatches} from './stock-import.js';
 import {W,H,detectLayout,supportedAspect,type Cell} from './layout-core.js';
@@ -8,7 +8,17 @@ const say=(id:string,s:string)=>{el(id).textContent=s;};
 let pack:TemplatePack=emptyTemplates(),sourceSha256='',rows:{cell:Cell;glyphs:Glyph[]|null;error:string;canvas:HTMLCanvasElement;label:string;itemId:string;confirmed:boolean;prediction:ReturnType<typeof recognizeCount>|null;feature:Feature;candidates:string[]}[]=[],busy=false;
 let captures: { name: string; sha: string; rows: typeof rows; partial: number }[] = [];
 let refs: Reference[] = [];
-function save(data:unknown,name:string){const url=URL.createObjectURL(new Blob([JSON.stringify(data,null,2)],{type:'application/json'}));const a=document.createElement('a');a.href=url;a.download=name;a.click();setTimeout(()=>URL.revokeObjectURL(url),1000);}
+function replaceTemplates(next: TemplatePack) {
+  pack = next;
+  for (const capture of captures) for (const row of capture.rows) row.prediction = null;
+  templateStatus();
+  render();
+}
+
+function clearItemCandidates() {
+  for (const capture of captures) for (const row of capture.rows) row.candidates = [];
+}
+
 function templateStatus(){const missing=templateCoverage(pack);say('templateStatus',`${pack.templates.length}テンプレート / ${missing.length?'不足文字: '+missing.join(' '):'全11文字あり'}`);}
 function reset(){rows=[];sourceSha256='';captures=[];const select=el<HTMLSelectElement>('countCapture');select.replaceChildren();select.disabled=true;el<HTMLButtonElement>('exportStockBatch').disabled=true;el('countRows').replaceChildren();for(const id of ['trainCounts','recognizeCounts','exportStock'])el<HTMLButtonElement>(id).disabled=true;say('countStatus','');say('stockStatus','');}
 function render(){
@@ -31,6 +41,7 @@ function render(){
     check.addEventListener('change', () => { addRef.disabled = !check.checked; });
     addRef.addEventListener('click', () => guarded('itemRefStatus', async () => {
       refs = addLocalReference(refs, row.itemId.trim(), row.feature, sourceSha256, row.cell.row, row.cell.column);
+      clearItemCandidates();
       say('itemRefStatus', `${refs.length}件の参照を読み込み中`);
       render();
     }));
@@ -104,7 +115,8 @@ async function extract(){
 function train(){try{
   const selected=rows.filter(r=>r.label.trim()!=='');if(!selected.length)throw new Error('正解個数を入力してください');
   const additions=selected.flatMap(r=>{if(!r.glyphs)throw new Error('切り出しに失敗した行は学習できません');return trainCount(r.glyphs,r.label.trim(),sourceSha256);});
-  pack=mergeTemplates(pack,additions);for(const row of rows)row.prediction=null;templateStatus();render();say('countStatus','テンプレートを追加しました。元画像は保存していません。');
+  replaceTemplates(mergeTemplates(pack, additions));
+  say('countStatus','テンプレートを追加しました。元画像は保存していません。');
 }catch(e){say('countStatus',String(e));}}
 function recognize(){try{
   if(templateCoverage(pack).length)throw new Error('全11文字のテンプレートが必要です');
@@ -116,16 +128,25 @@ function exportStock(){try{
   const result=validateStockPatch({schemaVersion:1,kind:'verified-item-stock',sourceSha256,entries});
   save(result,'fgo-verified-item-stock.json');say('stockStatus',`${entries.length}件の確認済み所持数を出力しました。`);
 }catch(e){say('stockStatus',String(e));}}
-el('templateFile').addEventListener('change',()=>guarded('templateStatus',async()=>{const f=el<HTMLInputElement>('templateFile').files?.[0];if(!f||f.size>8*1024*1024)throw new Error('テンプレートJSON未選択・容量超過');const next=validateTemplates(JSON.parse(await f.text()));if(pack.templates.length&&!confirm('テンプレートを置き換えますか？'))return;pack=next;for(const row of rows)row.prediction=null;templateStatus();render();}));
+el('templateFile').addEventListener('change', () => guarded('templateStatus', async () => {
+  const input = el<HTMLInputElement>('templateFile');
+  const file = input.files?.[0];
+  input.value = '';
+  const next = validateTemplates(await readLocalJson(file, 'templates'));
+  if (pack.templates.length && !confirm('テンプレートを置き換えますか？')) return;
+  replaceTemplates(next);
+}));
 el('exportTemplates').addEventListener('click',()=>save(pack,'fgo-count-templates.json'));
-el('clearTemplates').addEventListener('click',()=>{if(!confirm('テンプレートを消去しますか？'))return;pack=emptyTemplates();for(const row of rows)row.prediction=null;templateStatus();render();});
+el('clearTemplates').addEventListener('click', () => {
+  if (confirm('テンプレートを消去しますか？')) replaceTemplates(emptyTemplates());
+});
 el('countImage').addEventListener('change',reset);el('extractCounts').addEventListener('click',()=>guarded('countStatus',extract));el('trainCounts').addEventListener('click',train);el('recognizeCounts').addEventListener('click',recognize);el('exportStock').addEventListener('click',exportStock);templateStatus();
 el('countCapture').addEventListener('change', () => selectCapture(Number(el<HTMLSelectElement>('countCapture').value)));
 el('itemRefsFile').addEventListener('change', () => guarded('itemRefStatus', async () => {
   const next = await loadImageReferences(el<HTMLInputElement>('itemRefsFile'), 'item');
   if (refs.length && !confirm('現在の素材アイコン参照を置き換えますか？')) return;
   refs = next;
-  for (const capture of captures) for (const row of capture.rows) row.candidates = [];
+  clearItemCandidates();
   say('itemRefStatus', `${refs.length}件の参照を読み込み中`);
   render();
 }));
