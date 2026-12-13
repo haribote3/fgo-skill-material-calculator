@@ -10,6 +10,7 @@ import { combineMaterialNames, materialNameMatches, readMaterialName, startMater
 import { atlasFaceCacheReady, atlasFaceGalleryInWorker } from './atlas-face-gallery.js';
 import { loadAtlasClassIcons, type AtlasClassIcon } from './servant-class.js';
 import { loadMaterialIcons, matchMaterialIcon } from './atlas-material-icons.js';
+import {emptyStockUpdateHistory, patchStock, stockUpdateHistory, stockUpdateReview, type StockUpdateHistory} from './stock-refresh.js';
 import type { Reference } from './recognition-core.js';
 import type { SkillLevel } from './skill-core.js';
 const el = <T extends HTMLElement = HTMLElement>(id: string) => document.getElementById(id) as T;
@@ -84,6 +85,10 @@ let atlasFaceMessage = '', atlasFaceRetryNeeded = false;
 const atlasFacePreference = 'fgo-preload-atlas-faces';
 const pendingEdits = new Map<string, Reading>();
 let learning = emptyLearning(), plan: Plan = emptyPlan(), result: Result | null = null;
+let stockUpdates = emptyStockUpdateHistory();
+let stockUpdateBatch: {rows: ItemReading[]; images: number; duplicateFiles: number} | undefined;
+const stockUpdateSelection = new Set<string>();
+let stockUpdateBusy = false, stockUpdateSaved = false;
 type ReadSkill = {code: string; mode: SkillMode; slot: number; value: number};
 type ReadStock = {id: string; name: string; owned: number};
 type ReadingValues = {skills: ReadSkill[]; stock: ReadStock[]};
@@ -111,6 +116,8 @@ const firstNameCandidate = (row: Reading) => row.screen === 'items' ? row.materi
 const picks = el<HTMLInputElement>('screenshots');
 const editor = el<HTMLDialogElement>('rowEditor');
 const settings = el<HTMLDialogElement>('preferences');
+const stockUpdateDialog = el<HTMLDialogElement>('stockUpdateDialog');
+const stockUpdateFiles = el<HTMLInputElement>('stockUpdateFiles');
 const goalSearch = el<HTMLInputElement>('goalSearch');
 const goalClass = el<HTMLSelectElement>('goalClass');
 const nameOf = (code: string, items = false) => (items ? materials : peopleLabels).get(code) ?? (items ? '素材名を確認' : 'サーヴァント名を確認');
@@ -158,8 +165,8 @@ function enqueueSave(write: () => Promise<void>) {
     setStatus('saveStatus', '自動保存できませんでした。設定から計画を保存できます。', true); });
   return current;
 }
-function writePlan(snapshot: Plan, resetVerified?: (previous: unknown) => unknown) {
-  return saveWorkflow(snapshot, learning, resetVerified, savedScope, [...clearedSkillSlots]);
+function writePlan(snapshot: Plan, resetVerified?: (previous: unknown) => unknown, history: StockUpdateHistory = stockUpdates) {
+  return saveWorkflow(snapshot, learning, resetVerified, savedScope, [...clearedSkillSlots], history);
 }
 function save(clearVerifiedLearning = false) {
   const resetVerified = clearVerifiedLearning ? (previous: unknown) => keepFaceLearning(loadLearning(previous)) : undefined;
@@ -653,25 +660,28 @@ function materialRowOrder(row: Reading) {
   if (row.screen !== 'items') return 0;
   return materialOrder(itemDirectory.get(recognizedCode(row) || row.materialCandidateIds?.[0] || '')?.background);
 }
+function pendingItemNames(rows: Reading[]) {
+  return rows.filter((row): row is ItemReading => row.screen === 'items' && !!(row.atlasIcon || row.namePreview) &&
+    !recognizedCode(row) && !namesChecked.has(row));
+}
 function readItemNames(): Promise<void> | undefined {
   if (materialScan) return materialScan;
-  const pending = allRows().filter((row): row is ItemReading =>
-    row.screen === 'items' && !!(row.atlasIcon || row.namePreview) && !recognizedCode(row) && !namesChecked.has(row));
-  if (!pending.length && (itemDirectory.size || !allRows().some(row => row.screen === 'items'))) return;
+  const rows = allRows();
+  const pending = pendingItemNames(rows);
+  if (!pending.length && (itemDirectory.size || !rows.some(row => row.screen === 'items'))) return;
   materialScan = scanItemNames(pending).then(completed => {
     materialScan = undefined;
     if (completed) return readItemNames();
   });
   return materialScan;
 }
-async function scanItemNames(pending: ItemReading[]) {
+async function scanItemNames(pending: ItemReading[], report = (message: string, error = false) => {
+  el('itemNameStatus').hidden = reviewKind !== 'items' || !message;
+  setStatus('itemNameStatus', message, error);
+}, refresh = () => refreshReviewIndicators('items')) {
   let worker: Awaited<ReturnType<typeof startMaterialNameOcr>> | undefined;
-  const status = (message: string, error = false) => {
-    el('itemNameStatus').hidden = reviewKind !== 'items' || !message;
-    setStatus('itemNameStatus', message, error);
-  };
   try {
-    status('素材名の読み取りを準備中…');
+    report('素材名の読み取りを準備中…');
     const directory = loadDirectory(true);
     const iconCandidates = new Map<ItemReading, string[]>();
     const reviewIds = (ids: string[]) => ids.filter(id => {
@@ -688,7 +698,7 @@ async function scanItemNames(pending: ItemReading[]) {
       worker ??= await startMaterialNameOcr();
       for (const [i, row] of rows.entries()) {
         if (row.verified || recognizedCode(row)) continue;
-        status(`素材名を読み取り中 ${i + 1} / ${rows.length}`);
+        report(`素材名を読み取り中 ${i + 1} / ${rows.length}`);
         const visual = iconCandidates.get(row) ?? [];
         const shortIconCandidate = visual.some(id => Array.from(itemDirectory.get(id)?.name.trim() ?? '').length === 2);
         const text = await readMaterialName(worker, row.namePreview!, matchText, row.icon,
@@ -701,13 +711,13 @@ async function scanItemNames(pending: ItemReading[]) {
           else if (text.exact && text.ids.length && !reviewIds(text.ids).length && !reviewIds(visual).length)
             ignoredItems.add(row);
         }
-        if (i === 0 || (i + 1) % 4 === 0) refreshReviewIndicators('items');
+        if (i === 0 || (i + 1) % 4 === 0) refresh();
       }
     };
     const needsText = (row: ItemReading) => !!row.namePreview && !recognizedCode(row) && !namesChecked.has(row);
     const entries = await directory;
     if (pending.some(row => row.atlasIcon)) {
-      status('Atlas Academyの素材アイコンを照合中…');
+      report('Atlas Academyの素材アイコンを照合中…');
       materialIcons ??= loadMaterialIcons(entries);
       const references = await materialIcons;
       if (!references.length) materialIcons = undefined;
@@ -721,18 +731,182 @@ async function scanItemNames(pending: ItemReading[]) {
           row.materialCandidateIds = mergeItemCandidates(reviewIds(candidates), reviewIds(row.materialCandidateIds ?? []));
         }
       }
-      refreshReviewIndicators('items');
+      refresh();
       await scanText(pending.filter(row => needsText(row) && iconCandidates.has(row)), entries);
     }
     await scanText(pending.filter(needsText), entries);
-    status('');
+    report('');
     return true;
   } catch {
-    status('素材名を読み取れませんでした。候補一覧から選べます。', true);
+    report('素材名を読み取れませんでした。候補一覧から選べます。', true);
     return false;
   } finally {
     if (worker) await worker.terminate().catch(() => {});
-    refreshReviewIndicators('items');
+    refresh();
+  }
+}
+
+function reviewStockUpdate() {
+  const readings = (stockUpdateBatch?.rows ?? []).flatMap(row => {
+    const item = itemDirectory.get(recognizedCode(row));
+    if (ignoredItems.has(row) || item && !isSkillMaterial(item)) return [];
+    const reliable = !row.countDisagrees && !row.recoveredCount &&
+      (row.countCandidate === undefined || row.countCandidate === row.count);
+    return [{id: item?.id ?? '', sha: row.sha, count: reliable ? row.count : null}];
+  });
+  const update = stockUpdateReview(plan.stock, readings, stockUpdates);
+  update.changes.sort((a, b) => materialOrder(itemDirectory.get(a.id)?.background) -
+    materialOrder(itemDirectory.get(b.id)?.background) || Number(a.id) - Number(b.id));
+  return update;
+}
+
+function renderStockUpdate() {
+  const {changes, pending, unchanged, unnamed, duplicates} = reviewStockUpdate();
+  const host = el('stockUpdateTable');
+  const summary = stockUpdateBatch ? [
+    `今回の素材スクショ${stockUpdateBatch.images}枚`, `差分${changes.length}件`, `変更なし${unchanged}件`,
+    stockUpdateBatch.duplicateFiles ? `重複画像${stockUpdateBatch.duplicateFiles}枚を除外` : '',
+    duplicates ? `反映済みの読み取り${duplicates}行を除外` : '',
+  ].filter(Boolean).join(' ／ ') : '';
+  setStatus('stockUpdateSummary', summary);
+  el('stockUpdateSelection').hidden = host.hidden = !changes.length;
+  const refreshSelection = () => {
+    const count = changes.filter(({id}) => stockUpdateSelection.has(id)).length;
+    el<HTMLButtonElement>('selectStockUpdates').disabled = stockUpdateBusy || count === changes.length;
+    el<HTMLButtonElement>('clearStockUpdates').disabled = stockUpdateBusy || count === 0;
+    const apply = el<HTMLButtonElement>('applyStockUpdates');
+    apply.hidden = !changes.length;
+    apply.disabled = stockUpdateBusy || count === 0;
+    apply.textContent = `${count}件を更新して保存`;
+  };
+  const boxes = new Map<string, HTMLInputElement>();
+  const values = changes.map(({id, before, after}) => {
+    const name = nameOf(id, true);
+    const check = node('input');
+    check.type = 'checkbox';
+    check.setAttribute('aria-label', `${name}を更新`);
+    check.checked = stockUpdateSelection.has(id);
+    check.disabled = stockUpdateBusy;
+    check.onchange = () => {
+      if (check.checked) stockUpdateSelection.add(id);
+      else stockUpdateSelection.delete(id);
+      refreshSelection();
+    };
+    boxes.set(id, check);
+    const delta = before == null ? '新規' : numberFormat.format(Math.abs(after - before));
+    return [check, name, before == null ? '未入力' : fmt(before), fmt(after), before == null ? delta : `${after > before ? '+' : '−'}${delta}`];
+  });
+  const grid = table(['選択', '素材名', '保存値', '新しい値', '増減'], values);
+  grid.setAttribute('aria-label', '所持数の差分');
+  host.replaceChildren(grid);
+  const selectAll = (checked: boolean) => {
+    stockUpdateSelection.clear();
+    for (const [id, input] of boxes) {
+      input.checked = checked;
+      if (checked) stockUpdateSelection.add(id);
+    }
+    refreshSelection();
+  };
+  el<HTMLButtonElement>('selectStockUpdates').onclick = () => selectAll(true);
+  el<HTMLButtonElement>('clearStockUpdates').onclick = () => selectAll(false);
+  refreshSelection();
+
+  const pendingCount = pending.length + unnamed;
+  el('stockUpdatePending').hidden = !pendingCount;
+  el('stockUpdatePendingSummary').textContent = `要確認 ${pendingCount}件`;
+  el('stockUpdatePendingList').replaceChildren(...pending.map(({id, counts}) => node('li', `${nameOf(id, true)}　${
+    counts.length > 1 ? `画像間で不一致（${counts.map(count => fmt(count)).join(' ／ ')}）` : '未読・候補のみの画像あり'}`)),
+    ...(unnamed ? [node('li', `素材名が未確定 ${unnamed}行`)] : []));
+  const undo = el<HTMLButtonElement>('undoStockUpdate');
+  undo.hidden = !stockUpdates.last.length;
+  undo.disabled = stockUpdateBusy;
+  const recalculate = el<HTMLButtonElement>('calculateStockUpdate');
+  recalculate.hidden = !stockUpdateSaved || !(plan.individuals.length || allRows().some(row => row.screen !== 'items' && recognizedCode(row)));
+  recalculate.disabled = stockUpdateBusy || calculating;
+  for (const id of ['pickStockUpdate', 'closeStockUpdate']) el<HTMLButtonElement>(id).disabled = stockUpdateBusy;
+}
+
+async function readStockUpdateBatch(files: File[]) {
+  if (!files.length || !stockUpdateDialog.open || stockUpdateBusy) return;
+  stockUpdateBusy = true;
+  stockUpdateSaved = false;
+  stockUpdateSelection.clear();
+  stockUpdateBatch = undefined;
+  const batch = {rows: [] as ItemReading[], images: 0, duplicateFiles: 0};
+  const seen = new Set<string>();
+  const errors: string[] = [];
+  renderStockUpdate();
+  try {
+    const pack = await refreshVerifiedLearning();
+    for (const [index, file] of files.entries()) {
+      setStatus('stockUpdateStatus', `素材画像を読み取り中 ${index + 1} / ${files.length}`);
+      try {
+        if (file.size > 40 * 1024 * 1024) throw new Error('40 MiBを超えています。');
+        const sha = await imageDigest(file);
+        if (seen.has(sha)) { batch.duplicateFiles++; continue; }
+        seen.add(sha);
+        const capture = await inspectScreenshot(file, sha, pack, undefined, true);
+        if (capture.screen !== 'items' || !capture.rows.length) throw new Error('素材所持数の一覧を読み取れませんでした。');
+        batch.images++;
+        batch.rows.push(...capture.rows.filter(row => row.screen === 'items'));
+      } catch (error) {
+        errors.push(`${file.name}　${errorText(error)}`);
+      }
+    }
+    if (batch.rows.length) {
+      await materialScan?.catch(() => {});
+      const complete = await scanItemNames(pendingItemNames(batch.rows), message => setStatus('stockUpdateStatus', message), () => {});
+      if (!complete) errors.push('素材名の照合が一部完了しませんでした。');
+    }
+    stockUpdateBatch = batch;
+    for (const {id} of reviewStockUpdate().changes) stockUpdateSelection.add(id);
+    setStatus('stockUpdateStatus', errors.join(' '), !!errors.length);
+  } catch (error) {
+    setStatus('stockUpdateStatus', `読み取れませんでした。${errorText(error)}`, true);
+  } finally {
+    stockUpdateBusy = false;
+    renderStockUpdate();
+  }
+}
+
+async function saveStockUpdate(undo = false) {
+  if (stockUpdateBusy) return;
+  const originalPlan = plan;
+  const changes = undo ? stockUpdates.last.filter(change => plan.stock[change.id] === change.after) :
+    reviewStockUpdate().changes.filter(change => stockUpdateSelection.has(change.id));
+  if (!changes.length) {
+    if (undo) setStatus('stockUpdateStatus', '更新後に所持数が変更されました。取り消せる項目はありません。', true);
+    return;
+  }
+  const skipped = undo ? stockUpdates.last.length - changes.length : 0;
+  stockUpdateBusy = true;
+  setStatus('stockUpdateStatus', '所持数を保存中…');
+  renderStockUpdate();
+  try {
+    await enqueueSave(async () => {
+      if (plan !== originalPlan || changes.some(change => plan.stock[change.id] !== (undo ? change.after : change.before)))
+        throw new Error('保存値が変わりました。差分を確認してください。');
+      const draft = structuredClone(plan);
+      patchStock(draft.stock, changes, undo);
+      const history = stockUpdateHistory(stockUpdates, changes, undo);
+      await writePlan(draft, undefined, history);
+      if (plan !== originalPlan) return;
+      patchStock(plan.stock, changes, undo);
+      stockUpdates = history;
+      for (const {id} of changes) {
+        stockOverrides.add(id);
+        stockUpdateSelection.delete(id);
+      }
+      stockUpdateSaved = true;
+      invalidateCalculation('所持数が変更されました。もう一度計算してください。');
+    });
+    const message = undo ? `${changes.length}件の所持数を更新前に戻しました。` : `${changes.length}件の所持数を保存しました。`;
+    setStatus('stockUpdateStatus', skipped ? `${message} 更新後に編集した${skipped}件はそのままです。` : message);
+  } catch (error) {
+    setStatus('stockUpdateStatus', `所持数を保存できませんでした。${errorText(error)}`, true);
+  } finally {
+    stockUpdateBusy = false;
+    renderStockUpdate();
   }
 }
 
@@ -944,6 +1118,7 @@ function renderReview() {
   const reviewed = updateReviewTabs(rows, reviewKind);
   const root = el('reviewTable');
   const items = reviewKind === 'items', stats = reviewKind === 'normal' || reviewKind === 'append';
+  el('reviewStockUpdate').hidden = !items;
   el('itemNameStatus').hidden = !items || !el('itemNameStatus').textContent;
   renderFaceStatus();
   const count = stats ? slotCount[reviewKind as SkillMode] : 0;
@@ -1578,6 +1753,7 @@ async function runCalculation(fromReview = false) {
   }
   finally {
     calculating = false;
+    if (stockUpdateDialog.open) renderStockUpdate();
     if (started !== revision && view === 'results') {
       setStatus('calculationStatus', '入力が変更されました。もう一度計算してください。');
       renderResults();
@@ -1852,6 +2028,26 @@ function renderResults() {
 }
 picks.onchange = () => { const files = [...(picks.files ?? [])]; picks.value = ''; void importFiles(files, nextPickerReview); };
 on('pick', 'click', () => chooseFiles());
+for (const action of document.querySelectorAll<HTMLButtonElement>('[data-stock-update]')) action.onclick = () => {
+  if (!ready || intake || stockUpdateDialog.open) return;
+  renderStockUpdate();
+  stockUpdateDialog.showModal();
+  if (!stockUpdateBatch && !stockUpdates.last.length) stockUpdateFiles.click();
+};
+on('pickStockUpdate', 'click', () => stockUpdateFiles.click());
+stockUpdateFiles.onchange = () => {
+  const files = [...(stockUpdateFiles.files ?? [])];
+  stockUpdateFiles.value = '';
+  void readStockUpdateBatch(files);
+};
+on('closeStockUpdate', 'click', () => stockUpdateDialog.close());
+stockUpdateDialog.addEventListener('cancel', event => { if (stockUpdateBusy) event.preventDefault(); });
+on('applyStockUpdates', 'click', () => void saveStockUpdate());
+on('undoStockUpdate', 'click', () => void saveStockUpdate(true));
+on('calculateStockUpdate', 'click', () => {
+  stockUpdateDialog.close();
+  void runCalculation();
+});
 on('calculateSavedPlan', 'click', () => {
   if (!ready || captures.size || intake || !plan.individuals.length) return;
   scopeChoice = 'auto';
@@ -2021,6 +2217,11 @@ on('backupIn', 'change', async () => {
     if (!confirm('現在の計画を、このJSONで置き換えますか？'))
       return;
     plan = next;
+    stockUpdates = emptyStockUpdateHistory();
+    stockUpdateBatch = undefined;
+    stockUpdateSelection.clear();
+    stockUpdateSaved = false;
+    setStatus('stockUpdateStatus', '');
     resetGoalFilters();
     scopeChoice = 'auto';
     savedScope = undefined;
@@ -2042,6 +2243,11 @@ on('deleteSaved', 'click', () => {
   if (!confirm('このブラウザの育成計画、取り込んだスクショ、素材・数字の読み取り用データを削除しますか？ 顔見本は保持します。'))
     return;
   plan = emptyPlan();
+  stockUpdates = emptyStockUpdateHistory();
+  stockUpdateBatch = undefined;
+  stockUpdateSelection.clear();
+  stockUpdateSaved = false;
+  setStatus('stockUpdateStatus', '');
   resetGoalFilters();
   scopeChoice = 'auto';
   savedScope = undefined;
@@ -2084,6 +2290,7 @@ if (typeof BroadcastChannel !== 'undefined') {
   try {
     const stored = await readWorkflow();
     plan = stored.plan;
+    stockUpdates = stored.stockUpdates ?? emptyStockUpdateHistory();
     savedScope = stored.scope;
     for (const key of stored.clearedSlots ?? []) clearedSkillSlots.add(key);
     learning = loadLearning(stored.learning);

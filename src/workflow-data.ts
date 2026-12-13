@@ -1,5 +1,6 @@
 import { calculate, emptyPlan, materialTier, materialUses, normalizeAtlasServant, validatePlan, type Catalog, type Individual, type Level, type MaterialTier, type Plan, type Servant } from './material-core.js';
 import { openPlannerDb, PLANNER_ENTRY, PLANNER_STORE, VERIFIED_LEARNING_ENTRY, WORKFLOW_ENTRY } from './planner-storage.js';
+import {readStockUpdateHistory, type StockUpdateHistory} from './stock-refresh.js';
 export const API = 'https://api.atlasacademy.io';
 export const skillModes = ['normal', 'append'] as const;
 export type SkillMode = typeof skillModes[number];
@@ -247,6 +248,7 @@ export async function readWorkflow(): Promise<{
   learning: unknown;
   scope?: SkillScope;
   clearedSlots?: string[];
+  stockUpdates?: StockUpdateHistory;
 }> {
   const db = await openPlannerDb();
   try {
@@ -257,6 +259,7 @@ export async function readWorkflow(): Promise<{
         learning: unknown;
         scope?: SkillScope;
         clearedSlots?: unknown;
+        stockUpdates?: unknown;
       } | undefined;
       legacy: {
         plan: unknown;
@@ -268,6 +271,7 @@ export async function readWorkflow(): Promise<{
     });
     if (entry)
       return { plan: workflowPlan(entry.plan), learning: entry.learning,
+        stockUpdates: readStockUpdateHistory(entry.stockUpdates),
         clearedSlots: Array.isArray(entry.clearedSlots) ? entry.clearedSlots.filter((key): key is string =>
           typeof key === 'string' && /^\d+:(?:normal:[1-3]|append:[1-5])$/.test(key)) : undefined,
         scope: entry.scope === 'normal' || entry.scope === 'append' || entry.scope === 'both' ? entry.scope : undefined };
@@ -278,7 +282,7 @@ export async function readWorkflow(): Promise<{
   }
 }
 export async function saveWorkflow(plan: Plan, learning: unknown, resetVerifiedLearning?: (previous: unknown) => unknown,
-  scope?: SkillScope, clearedSlots?: string[]) {
+  scope?: SkillScope, clearedSlots?: string[], stockUpdates?: StockUpdateHistory) {
   const db = await openPlannerDb();
   try {
     const tx = db.transaction(PLANNER_STORE, 'readwrite');
@@ -286,7 +290,7 @@ export async function saveWorkflow(plan: Plan, learning: unknown, resetVerifiedL
       tx.oncomplete = () => resolve();
       tx.onabort = () => reject(tx.error);
       const store = tx.objectStore(PLANNER_STORE);
-      store.put({ plan, learning, scope, clearedSlots }, WORKFLOW_ENTRY);
+      store.put({ plan, learning, scope, clearedSlots, stockUpdates }, WORKFLOW_ENTRY);
       if (resetVerifiedLearning) {
         const read = store.get(VERIFIED_LEARNING_ENTRY);
         read.onsuccess = () => {

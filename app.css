@@ -707,6 +707,28 @@ dialog::backdrop {
 dialog .row-actions {
   margin: .85rem 0;
 }
+#stockUpdateDialog {
+  width: min(760px,calc(100vw - 1.25rem));
+}
+#stockUpdateTable {
+  max-height: 44dvh;
+  overflow: auto;
+}
+#stockUpdateTable th {
+  position: sticky;
+  top: 0;
+  background: var(--surface-high);
+}
+#stockUpdateTable :is(th,td) {
+  padding: .55rem .45rem;
+}
+#stockUpdateTable td:not(:nth-child(2)) {
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+#stockUpdatePending {
+  margin-top: .65rem;
+}
 dialog hr {
   border: 0;
   border-top: 1px solid var(--line);

@@ -28,6 +28,7 @@
           <div><h2 class="desktop-tip">スクショをドロップ</h2><p>通常スキル・アペンドスキル・素材所持数の一覧をまとめて選べます。</p></div>
           <div class="row-actions">
             <button id="pick" class="secondary" type="button">スクショを選ぶ</button>
+            <button class="quiet" data-stock-update type="button">素材所持数を更新</button>
             <button id="prepareAtlasFaces" class="text-button" type="button">顔見本を先に準備</button>
           </div>
           <input id="screenshots" type="file" accept="image/png,image/jpeg,image/webp" multiple hidden>
@@ -58,6 +59,7 @@
         <div class="review-filters">
           <p id="reviewCounts"></p>
           <label class="filter-check"><input type="checkbox" id="reviewOnlyPending" aria-controls="reviewTable">要確認だけ表示</label>
+          <button id="reviewStockUpdate" class="quiet" data-stock-update type="button" hidden>素材所持数を更新</button>
         </div>
         <p id="reviewUpdates" class="review-updates" role="status" hidden></p>
         <div id="reviewTable" class="table-panel"></div>
@@ -92,6 +94,7 @@
       <section id="results" class="view" aria-labelledby="resultsTitle" hidden>
         <div class="heading"><h1 id="resultsTitle">計算結果</h1><div class="row-actions">
           <button id="retryCalculation" class="text-button" type="button" hidden>再試行</button>
+          <button class="quiet" data-stock-update type="button">素材所持数を更新</button>
           <a class="button secondary" href="#goals">育成目標を変更</a>
         </div></div>
         <p id="calculationStatus" class="status" role="status"></p>
@@ -101,6 +104,26 @@
       </section>
     </main>
   </div>
+  <dialog id="stockUpdateDialog" aria-labelledby="stockUpdateTitle">
+    <div class="dialog-head"><h2 id="stockUpdateTitle">素材所持数の更新</h2><button id="closeStockUpdate" class="quiet" type="button" autofocus>閉じる</button></div>
+    <div class="row-actions">
+      <button id="pickStockUpdate" class="secondary" type="button">新しい素材スクショを選ぶ</button>
+      <input id="stockUpdateFiles" type="file" accept="image/png,image/jpeg,image/webp" multiple hidden>
+    </div>
+    <p id="stockUpdateSummary" class="status"></p>
+    <div id="stockUpdateSelection" class="row-actions" hidden>
+      <button id="selectStockUpdates" class="text-button" type="button">全選択</button>
+      <button id="clearStockUpdates" class="text-button" type="button">全解除</button>
+    </div>
+    <div id="stockUpdateTable" class="table-panel" hidden></div>
+    <details id="stockUpdatePending" hidden><summary id="stockUpdatePendingSummary"></summary><ul id="stockUpdatePendingList"></ul></details>
+    <p id="stockUpdateStatus" class="status" role="status"></p>
+    <div class="row-actions">
+      <button id="applyStockUpdates" type="button" hidden>選択した所持数を更新</button>
+      <button id="undoStockUpdate" class="quiet" type="button" hidden>直前の更新を取り消す</button>
+      <button id="calculateStockUpdate" class="secondary" type="button" hidden>更新後の所持数で再計算</button>
+    </div>
+  </dialog>
   <dialog id="rowEditor" aria-labelledby="editorTitle">
     <form id="editForm">
       <div class="dialog-head"><h2 id="editorTitle">認識結果を修正</h2><button id="closeEditor" class="quiet" type="button">閉じる</button></div>
