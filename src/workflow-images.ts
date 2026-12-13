@@ -1,8 +1,9 @@
+import { appendAngularTemplates, appendDigitTemplates } from './append-digit-templates.js';
 import { CONFIG, detectScreenLayout, H, W, type Screen } from './layout-core.js';
 import { addLocalReference, imageDigest, localImageFeature } from './local-references.js';
 import { featureDistances, isId, MAX_REFS, validateLibrary, type Feature, type Rect, type Reference } from './recognition-core.js';
 import { alignedPortraitRegions, atlasPortraitRegion, FACE_VARIANT_PREFIX, emptyServantReferences, exchangePortraitRegions, portraitRegion, suggestServant, validateServantReferences, type PortraitFeatures } from './servant-references.js';
-import { addOutlineExamples, emptyOutlinePack, hasNormalNineTail, outlinedPixels, recheckNormalMiddleNine, suggestOutlinedRow, trainOutlinedRow, validateOutlinePack, type Outline, type OutlinePack } from './outlined-numbers.js';
+import { addOutlineExamples, emptyOutlinePack, hasNormalNineTail, outlinedPixels, recheckNormalMiddleNine, suggestOutlinedRow, trainOutlinedRow, validateOutlinePack, type AppendDigitTrace, type Outline, type OutlinePack } from './outlined-numbers.js';
 import { emptyTemplates, extractCountGlyphs, MAX_COUNT_TEMPLATES, mergeTemplates, recognizeCount, templateCoverage, trainCount, validateTemplates, type Glyph, type TemplatePack } from './count-core.js';
 import { numberGlyphAlternatives } from './item-number.js';
 import { materialIconFeatures, type MaterialIconFeatures } from './atlas-material-icons.js';
@@ -48,6 +49,7 @@ export type Reading = {
   atlasClosest?: string;
   outline?: Outline;
   outlineScreen?: SkillScreen;
+  appendTrace?: {sourceCard: Rect; passes: {layout: SkillScreen; templateCount: number; slots: AppendDigitTrace[]}[]};
   readLevels?: (SkillLevel | null)[];
   levelCandidates?: (SkillLevel[] | null)[];
   portraitPreview?: string;
@@ -58,6 +60,7 @@ export type Capture = {
   sha: string;
   preview: string;
   screen?: Screen;
+  imageSize?: {width: number; height: number};
   rows: Reading[];
   message: string;
 };
@@ -297,9 +300,7 @@ function fillMissingCountTemplates(pack: TemplatePack, wide = false) {
   return mergeTemplates(recent, fallback.templates.filter(template => missing.includes(template.char)));
 }
 let skillFontExamples: OutlinePack['examples'] | undefined;
-function genericSkillTemplates() {
-  if (skillFontExamples)
-    return skillFontExamples;
+function lockedSkillTemplates() {
   const examples: OutlinePack['examples'] = [];
   // Locked slots use a short white dash. Its spacing is the same as a one-digit level.
   for (const width of [5, 6, 7]) {
@@ -312,6 +313,12 @@ function genericSkillTemplates() {
       examples.push({level: 0, pixels});
     }
   }
+  return examples;
+}
+
+function genericSkillTemplates() {
+  if (skillFontExamples) return skillFontExamples;
+  const examples = lockedSkillTemplates();
   for (const family of ['Arial', 'sans-serif'])
     for (const level of [1, 2, 3, 4, 5, 6, 7, 8, 9, 10] as SkillLevel[]) {
       const w = level === 10 ? 20 : 11;
@@ -326,18 +333,17 @@ function genericSkillTemplates() {
   skillFontExamples = examples;
   return examples;
 }
-function angularSkillGlyph(level: 1 | 8 | 9 | 10, thickness: number, append = false): OutlinePack['examples'][number] {
+function angularSkillGlyph(level: 1 | 9 | 10, thickness: number): OutlinePack['examples'][number] {
   const width = level === 10 ? 20 : 11;
   const ctx = glyphCanvas(width, 13);
   ctx.strokeStyle = '#fff';
   ctx.lineWidth = thickness;
   // The outlined "1" has an angled top and a straight stem with no foot.
   if (level === 1 || level === 10) {
-    const offset = append ? -1 : 0;
     ctx.beginPath();
-    ctx.moveTo(3 + offset, 4);
-    ctx.lineTo(6.5 + offset, 2);
-    ctx.lineTo(6.5 + offset, 11);
+    ctx.moveTo(3, 4);
+    ctx.lineTo(6.5, 2);
+    ctx.lineTo(6.5, 11);
     ctx.stroke();
   }
   if (level === 10) {
@@ -354,19 +360,13 @@ function angularSkillGlyph(level: 1 | 8 | 9 | 10, thickness: number, append = fa
     ctx.bezierCurveTo(8.1, 8.8, 7.1, 11.5, 3.8, 10.2);
     ctx.stroke();
   }
-  if (level === 8) {
-    for (const [y, rx, ry] of [[3.8, 2.5, 2.3], [8.5, 2.9, 2.6]]) {
-      ctx.beginPath();
-      ctx.ellipse(5.2, y, rx, ry, 0, 0, Math.PI * 2);
-      ctx.stroke();
-    }
-  }
   const pixels = ctx.getImageData(0, 0, width, 13).data;
   return {level, pixels: Array.from({length: width * 13}, (_, i) => pixels[i * 4 + 3] >= 160 ? 1 : 0)};
 }
 
 let normalSkillFontExamples: OutlinePack['examples'] | undefined;
-let appendSkillFontExamples: OutlinePack['examples'] | undefined;
+const exchangeSkillExamples = [...lockedSkillTemplates(), ...appendDigitTemplates];
+const appendSkillExamples = [...exchangeSkillExamples, ...appendAngularTemplates, ...appendStrokeVariants()];
 function appendStrokeVariants(): OutlinePack['examples'] {
   // Aggregate 1 and 9 strokes at several weights and baselines for the narrower five-slot row.
   const strokes = {
@@ -385,15 +385,9 @@ function appendStrokeVariants(): OutlinePack['examples'] {
 }
 
 function fallbackSkillTemplates(screen: SkillScreen) {
-  const common = genericSkillTemplates();
-  if (screen === 'exchange') return common;
-  if (screen === 'append') {
-    appendSkillFontExamples ??= [...common, angularSkillGlyph(1, 2.1, true), angularSkillGlyph(1, 2.7, true),
-      angularSkillGlyph(8, 1.8, true), angularSkillGlyph(9, 2.1, true), angularSkillGlyph(10, 2.3, true),
-      ...appendStrokeVariants()];
-    return appendSkillFontExamples;
-  }
-  normalSkillFontExamples ??= [...common, angularSkillGlyph(1, 1.8), angularSkillGlyph(1, 2.6),
+  if (screen === 'exchange') return exchangeSkillExamples;
+  if (screen === 'append') return appendSkillExamples;
+  normalSkillFontExamples ??= [...genericSkillTemplates(), angularSkillGlyph(1, 1.8), angularSkillGlyph(1, 2.6),
     angularSkillGlyph(9, 2.1), angularSkillGlyph(10, 2.5)];
   return normalSkillFontExamples;
 }
@@ -584,6 +578,9 @@ export function suggestReading(row: Reading, pack: Learning, partialAtlas = fals
           recheck,
           resolveCloseSix: digitMode === 'calculator',
           guardSmallDigits,
+          traceAppend: row.appendTrace ? slots => {
+            row.appendTrace?.passes.push({layout: screen, templateCount: templates.length, slots});
+          } : undefined,
           locate: screen === 'normal' && digitMode && !recheck
             ? (xs, y) => { positions = xs.map(x => ({x, y})); } : undefined,
         });
@@ -698,7 +695,7 @@ function suggestStockReading(row: Extract<Reading, {screen: 'items'}>, templates
 }
 
 export async function inspectScreenshot(file: File, sha: string, pack: Learning, requested?: Screen,
-  showLevelPreview = false, {recheckSkillDigits = false, recoverSkillDigits = false} = {}): Promise<Capture> {
+  showLevelPreview = false, {recheckSkillDigits = false, recoverSkillDigits = false, traceAppend = false} = {}): Promise<Capture> {
   if (file.size > 40 * 1024 * 1024)
     throw new Error('画像の容量が40 MiBを超えています。');
   const bitmap = await createImageBitmap(file);
@@ -723,6 +720,7 @@ export async function inspectScreenshot(file: File, sha: string, pack: Learning,
       frame = detect(W);
     const {layout} = frame;
     const capture: Capture = {file, sha, preview, screen: layout?.screen ?? requested, rows: [], message: ''};
+    if (traceAppend) capture.imageSize = {width: bitmap.width, height: bitmap.height};
     if (!layout) {
       capture.message = '画面の種類を選ぶと、読み直せます。';
       return capture;
@@ -813,6 +811,7 @@ export async function inspectScreenshot(file: File, sha: string, pack: Learning,
         }
         const digitMode = recheckSkillDigits ? 'verification' : recoverSkillDigits ? 'calculator' : undefined;
         const sourceCard = original(card);
+        if (traceAppend && screen !== 'normal') reading.appendTrace = {sourceCard, passes: []};
         const scaledUp = sourceCard.h < h;
         const glyphs = new Map<string, ImageData>();
         const digitCrop = (x: number, y: number) => {

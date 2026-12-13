@@ -9,6 +9,15 @@ const profiles = {
 type SkillLayout = Mode | 'exchange';
 export type Outline = { width: number; height: number; white: Uint8Array; gold: Uint8Array };
 export type OutlineExample = { level: SkillLevel; pixels: number[] };
+export type AppendDigitTrace = {
+  x: number;
+  y: number;
+  initial: SkillLevel;
+  value: SkillLevel | null;
+  mask: string;
+  candidates: {level: SkillLevel; distance: number}[];
+  probes: {dx: number; loops: {y: number; area: number}[][]}[];
+};
 export type SkillDigitCheck = {
   crop: (x: number, y: number) => ImageData;
   uncertain: (slot: number, levels: SkillLevel[]) => void;
@@ -22,6 +31,7 @@ export type SkillDigitCheck = {
   resolveCloseSix?: boolean;
   guardSmallDigits?: boolean;
   locate?: (positions: readonly number[], y: number) => void;
+  traceAppend?: (slots: AppendDigitTrace[]) => void;
 };
 const closeNormalLevels: Partial<Record<SkillLevel, readonly SkillLevel[]>> = {5: [6], 6: [5, 8], 8: [6, 9], 9: [8]};
 const normalRecheckOffsets = [[0, 0], [-.75, 0], [.75, 0], [0, -.75], [0, .75]] as const;
@@ -718,6 +728,16 @@ export function suggestOutlinedRow(source: Outline, layout: SkillLayout, example
         check.uncertain(slot, [value, ...rivals]);
       }
     }
+  }
+  if (check.traceAppend && mode === 'append') {
+    const {positions, y, levels} = best!;
+    const digits = [...new Set([...known, ...contenders])];
+    check.traceAppend(positions.map((x, slot) => ({
+      x, y, initial: levels[slot], value: read[slot], mask: strip(outline, x, y, 8).pixels.join(''),
+      candidates: digits.map(level => ({level, distance: rankedDistance(level, x, y)}))
+        .sort((a, b) => a.distance - b.distance),
+      probes: [0, -.75, .75].map(dx => ({dx, loops: measureSkillDigit(check.crop(x + dx, y))})),
+    })));
   }
   return read;
 }

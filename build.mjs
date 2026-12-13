@@ -1,8 +1,14 @@
 import {copyFileSync,readFileSync,writeFileSync} from 'node:fs';
+import {createHash} from 'node:crypto';
 for (const f of ['index.html','lab.html','app.css','recognition.html','evaluation.html','layout.html','verification.html','verification.css','planner.html','count.html','skills.html','style.css']) copyFileSync(f,`dist/${f}`);
 copyFileSync('data/atlas-face-catalog.json', 'dist/atlas-face-catalog.json');
 copyFileSync('LICENSE', 'dist/license.txt');
 writeFileSync('dist/.nojekyll','');
+const recognitionHash = createHash('sha256');
+for (const name of ['layout-core', 'app', 'verification', 'workflow-images', 'outlined-numbers', 'append-digit-templates']) {
+  recognitionHash.update(readFileSync(`dist/${name}.js`));
+}
+writeFileSync('dist/build-info.js', `export const recognitionBuild = '${recognitionHash.digest('hex')}';\n`);
 
 const ocrAssets = {
   'ocr-engine.js': 'tesseract.js/dist/tesseract.esm.min.js',

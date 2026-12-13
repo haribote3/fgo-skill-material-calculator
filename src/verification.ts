@@ -1,4 +1,5 @@
 import { downloadJson, imageDigest, readLocalJson } from './local-references.js';
+import { recognitionBuild } from './build-info.js';
 import { isId } from './recognition-core.js';
 import { emptyServantReferences, validateServantReferences } from './servant-references.js';
 import { combineMaterialNames, materialNameMatches, readMaterialName, startMaterialNameOcr } from './material-name-ocr.js';
@@ -692,6 +693,28 @@ function pictureCard(row: Capture['rows'][number], bounds: CardAnswer['bounds'],
   return {card, readValues, openRepair};
 }
 
+async function saveAppendDiagnostics({capture, forced}: Trial) {
+  setBusy(true);
+  try {
+    const trace = await inspectScreenshot(capture.file, capture.sha, emptyLearning(), forced ?? undefined, false,
+      {recheckSkillDigits:true, traceAppend:true});
+    downloadJson({
+      kind: 'fgo-append-digit-diagnostics', schemaVersion: 1, build: recognitionBuild,
+      templateVersion: 'fixed-append-masks-1', browser: navigator.userAgent,
+      sha: capture.sha, imageSize: trace.imageSize, requestedScreen: forced, detectedScreen: trace.screen,
+      loopThresholds: [32, 47, 60], maskSize: [11, 13],
+      cards: trace.rows.flatMap(row => row.screen !== 'items' && row.appendTrace ? [{
+        row: row.row + 1, column: row.column + 1, normalizedBounds: row.bounds, layout: row.outlineScreen,
+        levels: row.readLevels, levelCandidates: row.levelCandidates, ...row.appendTrace,
+      }] : []),
+    }, 'fgo-append-digit-diagnostics.json');
+  } catch (error) {
+    status(`診断を書き出せませんでした。 ${errorMessage(error)}`);
+  } finally {
+    setBusy(false);
+  }
+}
+
 function createImagePanel(sha: string, fileName: string) {
   const template = el<HTMLTemplateElement>('auditImageTemplate');
   const section = template.content.firstElementChild!.cloneNode(true) as HTMLElement;
@@ -709,6 +732,7 @@ function createImagePanel(sha: string, fileName: string) {
   const missed = control<HTMLInputElement>('missed');
   const showRead = control<HTMLInputElement>('show-read');
   const retry = control<HTMLButtonElement>('retry');
+  const diagnostics = control<HTMLButtonElement>('append-diagnostics');
   const confirmButton = control<HTMLButtonElement>('confirm');
   const confirmRow = confirmButton.parentElement!;
   const cards = section.querySelector<HTMLElement>('.audit-cards')!;
@@ -725,6 +749,9 @@ function createImagePanel(sha: string, fileName: string) {
     split.disabled = !answer || busy;
     missed.disabled = !answer || busy;
     retry.disabled = !answer || busy;
+    const detected = trials.get(sha)?.capture.screen;
+    diagnostics.hidden = detected !== 'append' && detected !== 'exchange';
+    diagnostics.disabled = busy;
     showRead.disabled = split.value === 'holdout';
     if (showRead.disabled) showRead.checked = false;
     confirmButton.disabled = busy;
@@ -755,6 +782,10 @@ function createImagePanel(sha: string, fileName: string) {
   retry.onclick = () => {
     const trial = trials.get(sha), answer = answers.get(sha);
     if (trial && answer) void reread(trial, answer, answer.screen);
+  };
+  diagnostics.onclick = () => {
+    const trial = trials.get(sha);
+    if (trial && !busy) void saveAppendDiagnostics(trial);
   };
   cards.addEventListener('keydown', event => {
     const field = event.target;

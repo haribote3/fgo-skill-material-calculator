@@ -1359,6 +1359,29 @@ try:
         expect(locked_card.locator('.audit-value').first).to_have_text('－')
         expect(locked_card.get_by_alt_text('スクショのスキルレベル')).to_be_visible()
         expect(locked_section.locator('.audit-card').last.locator('.audit-value').first).to_have_text('要確認')
+        assert verification.evaluate("""async data => {
+            const {emptyLearning,inspectScreenshot}=await import('./workflow-images.js?append-template-test');
+            const file=new File([Uint8Array.from(atob(data),c=>c.charCodeAt(0))],'append.png');
+            const proto=CanvasRenderingContext2D.prototype;
+            const drawText=proto.fillText;
+            proto.fillText=()=>{throw new Error('Append recognition must not rasterize an operating system font');};
+            try {
+                const capture=await inspectScreenshot(file,'0'.repeat(64),emptyLearning(),'append');
+                const first=capture.rows[0];
+                return first?.readLevels.every(level=>level===0);
+            } finally { proto.fillText=drawText; }
+        }""",locked_grid)
+        locked_section.get_by_text('この画像の検証設定',exact=True).click()
+        with verification.expect_download() as append_diagnostics:
+            locked_section.get_by_role('button',name='アペンド数字の診断JSONを保存').click()
+        diagnostic_bytes=append_diagnostics.value.path().read_bytes()
+        diagnostics=json.loads(diagnostic_bytes)
+        assert diagnostics['kind']=='fgo-append-digit-diagnostics' and len(diagnostics['build'])==64
+        assert diagnostics['imageSize']=={'width':1536,'height':707} and diagnostics['detectedScreen']=='append'
+        left_top=diagnostics['cards'][0]
+        assert left_top['levels']==[0]*5 and left_top['row']==1 and left_top['column']==1
+        assert len(left_top['passes'][0]['slots'][0]['mask'])==143
+        assert b'data:image' not in diagnostic_bytes and b'locked-append.png' not in diagnostic_bytes
         assert verification.evaluate('document.documentElement.scrollWidth===innerWidth')
         # Built-in templates distinguish the footless numerals, a dash, and background on the default review page.
         ten_grid=verification.evaluate("""() => {

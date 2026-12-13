@@ -66,6 +66,11 @@ jobs:
       - name: Deploy to GitHub Pages
         id: deployment
         uses: actions/deploy-pages@v4
+      - name: Retrieve the tested build
+        uses: actions/download-artifact@v4
+        with:
+          name: poc-static-build
+          path: validated-build
       - name: Verify the public Pages URL
         env:
           PAGE_URL: ${{ steps.deployment.outputs.page_url }}
@@ -96,3 +101,7 @@ jobs:
           curl "${curl_options[@]}" "$site/ocr-worker.js" -o "$RUNNER_TEMP/pages-ocr-worker.js"
           curl "${curl_options[@]}" "$site/jpn.traineddata.gz" -o "$RUNNER_TEMP/pages-jpn.gz"
           gzip -t "$RUNNER_TEMP/pages-jpn.gz"
+          for file in index.html verification.html app.js verification.js build-info.js layout-core.js workflow-images.js outlined-numbers.js append-digit-templates.js; do
+            curl "${curl_options[@]}" "$site/$file?build=$GITHUB_SHA" -o "$RUNNER_TEMP/$file"
+            cmp "validated-build/$file" "$RUNNER_TEMP/$file"
+          done
