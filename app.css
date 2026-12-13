@@ -378,6 +378,7 @@ tbody tr:last-child td {
 }
 .review-calculation {
   display: flex;
+  flex-wrap: wrap;
   gap: .75rem;
   align-items: flex-end;
   padding: 1rem;
@@ -621,7 +622,9 @@ input:not([type=file],[type=checkbox]), select {
   padding: 0 1rem 1rem;
 }
 .reading-save-content ul {
+  max-height: min(40vh, 22rem);
   margin-top: 0;
+  overflow-y: auto;
   padding-inline-start: 1.25rem;
 }
 .servant-breakdown {
@@ -828,12 +831,17 @@ dialog hr {
     grid-template-rows: auto;
   }
   .review-calculation {
-    flex-direction: column;
+    display: grid;
+    grid-template-columns: repeat(2,minmax(0,1fr));
     align-items: stretch;
     padding: .75rem;
   }
   .review-calculation .scope-select {
-    flex: 0 auto;
+    grid-column: 1/-1;
+  }
+  .review-calculation :is(button,.button) {
+    min-width: 0;
+    padding-inline: .55rem;
   }
   .switcher {
     display: grid;

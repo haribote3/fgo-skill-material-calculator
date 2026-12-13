@@ -86,8 +86,10 @@ const pendingEdits = new Map<string, Reading>();
 let learning = emptyLearning(), plan: Plan = emptyPlan(), result: Result | null = null;
 type ReadSkill = {code: string; mode: SkillMode; slot: number; value: number};
 type ReadStock = {id: string; name: string; owned: number};
-let resultReadings: {skills: ReadSkill[]; stock: ReadStock[]; needsReview: boolean} | undefined;
-let readingSaveStatus = '', savingReadings = false, readingSaveError = false;
+type ReadingValues = {skills: ReadSkill[]; stock: ReadStock[]};
+let resultReadings: (ReadingValues & {needsReview: boolean}) | undefined;
+let readingSaveStatus = '', readingSaveError = false;
+let savingReadings: Promise<void> | undefined;
 let calculationSummary = {notices: [] as string[], error: false};
 let verifiedLearning = emptyLearning();
 const recognitionLearning = () => mergeLearning(verifiedLearning, learning);
@@ -145,17 +147,22 @@ function syncScope() {
     select.value = scopeChoice;
   }
 }
-function save(clearVerifiedLearning = false) {
-  const snapshot = structuredClone(plan), references = learning, scope = savedScope;
-  const clearedSlots = [...clearedSkillSlots];
-  const resetVerified = clearVerifiedLearning ? (previous: unknown) => keepFaceLearning(loadLearning(previous)) : undefined;
+function enqueueSave(write: () => Promise<void>) {
   setStatus('saveStatus', '保存中…');
-  saving = saving.catch(() => { }).then(() => saveWorkflow(snapshot, references, resetVerified, scope, clearedSlots));
+  saving = saving.catch(() => { }).then(write);
   const current = saving;
   current.then(() => { if (current === saving)
     setStatus('saveStatus', '自動保存済み'); }, () => { if (current === saving)
     setStatus('saveStatus', '自動保存できませんでした。設定から計画を保存できます。', true); });
   return current;
+}
+function writePlan(snapshot: Plan, resetVerified?: (previous: unknown) => unknown) {
+  return saveWorkflow(snapshot, learning, resetVerified, savedScope, [...clearedSkillSlots]);
+}
+function save(clearVerifiedLearning = false) {
+  const resetVerified = clearVerifiedLearning ? (previous: unknown) => keepFaceLearning(loadLearning(previous)) : undefined;
+  // A preceding readout save may have committed new values since this write was queued.
+  return enqueueSave(() => writePlan(structuredClone(plan), resetVerified));
 }
 function queueReviewEdit(row: Reading) {
   pendingEdits.set(row.key, smallReading(row));
@@ -1372,6 +1379,7 @@ function applyScreenshots(saveReadings = true) {
     missingItems: missingNames.filter(row => row.screen === 'items').length};
 }
 async function runCalculation(fromReview = false) {
+  if (savingReadings) await savingReadings.catch(() => {});
   if (!ready || calculating || intake)
     return;
   if (materialScan) {
@@ -1525,6 +1533,9 @@ function renderCalculationStatus() {
   const pending = count ? [`画像から計算した${count}枠のレベルは、まだ育成計画に保存されていません。`] : [];
   setStatus('calculationStatus', [...notices, ...pending].join(' '), error);
 }
+function readingCount({skills, stock}: ReadingValues) {
+  return [skills.length ? `スキル${skills.length}枠` : '', stock.length ? `素材${stock.length}種類` : ''].filter(Boolean).join('・');
+}
 function renderReadingSave() {
   const panel = el('resultReadingSave');
   const expanded = !!panel.querySelector('details[open]');
@@ -1542,10 +1553,10 @@ function renderReadingSave() {
     return;
   }
   const {skills, stock} = batch;
-  const count = [skills.length ? `スキル${skills.length}枠` : '', stock.length ? `素材${stock.length}種類` : ''].filter(Boolean).join('・');
+  const count = readingCount(batch);
   const details = node('details');
-  details.open = savingReadings || readingSaveError || expanded;
-  details.append(node('summary', `保存する読取値（${count}）`));
+  details.open = !!savingReadings || readingSaveError || expanded;
+  details.append(node('summary', `未保存の読取値（${count}）`));
   const rows = node('ul');
   const names = new Map(result.breakdown.map(person => [person.collectionNo, person.name]));
   for (const {code, mode, slot, value} of skills) {
@@ -1553,46 +1564,65 @@ function renderReadingSave() {
     rows.append(node('li', `${name}　${modeLabel[mode]} ${slot + 1}　${shownSkillLevel(value)}`));
   }
   for (const {name, owned} of stock) rows.append(node('li', `${name}　${fmt(owned)}個`));
-  const action = button(savingReadings ? '保存中…' : '表示した読取値を育成計画に保存', () => void saveResultReadings(count));
-  action.disabled = savingReadings;
+  const action = button(savingReadings ? '保存中…' : '表示した読取値を育成計画に保存', () => void saveResultReadings());
+  action.disabled = !!savingReadings;
   const content = node('div', '', 'reading-save-content');
   content.append(rows, action);
   details.append(content);
   panel.append(details);
 }
-async function saveResultReadings(count: string) {
-  if (!result || !resultReadings || resultReadings.needsReview || savingReadings) return;
-  const calculation = result, batch = resultReadings;
-  const people = new Map(plan.individuals.map(person => [person.collectionNo, person]));
-  for (const {code, mode, slot, value} of batch.skills) {
+function applyResultReadings(target: Plan, batch: ReadingValues): ReadingValues {
+  const recorded: ReadingValues = {skills: [], stock: []};
+  const people = new Map(target.individuals.map(person => [person.collectionNo, person]));
+  for (const reading of batch.skills) {
+    const {code, mode, slot, value} = reading;
     let person = people.get(code);
-    if (person?.[mode][slot] != null || clearedSkillSlots.has(skillSlotKey(code, mode, slot))) continue;
+    if (removedServants.has(code) || person?.[mode][slot] != null || clearedSkillSlots.has(skillSlotKey(code, mode, slot))) continue;
     if (!person) {
       person = newServant(code);
-      plan.individuals.push(person);
+      target.individuals.push(person);
       people.set(code, person);
     }
     person[mode][slot] = value;
+    recorded.skills.push(reading);
   }
-  for (const {id, owned} of batch.stock) {
-    if (plan.stock[id] == null && !stockOverrides.has(id)) plan.stock[id] = owned;
+  for (const reading of batch.stock) {
+    const {id, owned} = reading;
+    if (target.stock[id] != null || stockOverrides.has(id)) continue;
+    target.stock[id] = owned;
+    recorded.stock.push(reading);
   }
-  savingReadings = true;
+  return recorded;
+}
+async function saveResultReadings() {
+  if (!result || !resultReadings || resultReadings.needsReview || savingReadings) return;
+  const calculation = result, originalPlan = plan;
+  const batch = {skills: resultReadings.skills, stock: resultReadings.stock};
+  let count = '';
+  savingReadings = enqueueSave(async () => {
+    if (plan !== originalPlan) return;
+    const draft = structuredClone(plan);
+    const written = applyResultReadings(draft, batch);
+    if (!written.skills.length && !written.stock.length) return;
+    await writePlan(draft);
+    // Keep edits made while IndexedDB was writing, including intentional blanks.
+    if (plan === originalPlan) count = readingCount(applyResultReadings(plan, written));
+  });
   readingSaveStatus = '';
+  readingSaveError = false;
   renderReadingSave();
   try {
-    await save();
+    await savingReadings;
     if (result !== calculation) return;
     resultReadings = {skills: [], stock: [], needsReview: false};
-    readingSaveStatus = `${count}を育成計画に保存しました。`;
-    readingSaveError = false;
+    readingSaveStatus = count ? `${count}を育成計画に保存しました。` : '';
     renderCalculationStatus();
   } catch {
     if (result !== calculation) return;
     readingSaveStatus = '読取値を保存できませんでした。もう一度お試しください。';
     readingSaveError = true;
   } finally {
-    savingReadings = false;
+    savingReadings = undefined;
     renderReadingSave();
   }
 }

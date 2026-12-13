@@ -897,6 +897,9 @@ try:
         tab_positions=[tab.bounding_box()['y'] for tab in app.locator('#reviewTabs button').all()]
         assert tab_positions[0] == tab_positions[1] < tab_positions[2] == tab_positions[3]
         assert app.locator('#quickCalculate').bounding_box()['y'] < app.locator('#reviewTable').bounding_box()['y']
+        calc_button=app.locator('#quickCalculate').bounding_box()
+        goal_link=app.get_by_role('link',name='育成目標を設定').bounding_box()
+        assert calc_button['y']==goal_link['y'] and calc_button['x']+calc_button['width'] <= goal_link['x']
         expect(app.locator('#reviewCounts')).to_contain_text('要確認')
         assert app.evaluate('document.documentElement.scrollWidth===innerWidth')
         app.set_viewport_size({'width':1200,'height':900})
@@ -1904,6 +1907,30 @@ try:
         atlas_directory_blocked=False
         quick_workflow=b.new_context(viewport={'width':375,'height':812},accept_downloads=True)
         quick_workflow.route('**/*',app_route)
+        quick_workflow.route(origin+'/dist/workflow-data.js',lambda route:route.fulfill(
+            content_type='text/javascript',body="""
+            import {saveWorkflow as write} from './workflow-data.js?fixture';
+            export * from './workflow-data.js?fixture';
+            export async function saveWorkflow(...args) {
+                window.workflowWriteAttempts=(window.workflowWriteAttempts ?? 0)+1;
+                if (window.holdNextWorkflowWrite) {
+                    window.holdNextWorkflowWrite=false;
+                    window.heldWorkflowWrites=(window.heldWorkflowWrites ?? 0)+1;
+                    const accept=await new Promise(resolve=>{window.finishWorkflowWrite=resolve;});
+                    if (!accept) {
+                        const put=IDBObjectStore.prototype.put;
+                        IDBObjectStore.prototype.put=function(...entry) {
+                            const request=put.apply(this,entry);
+                            if (entry[1]==='skill-workflow-v1') this.transaction.abort();
+                            return request;
+                        };
+                        try { return await write(...args); }
+                        finally { IDBObjectStore.prototype.put=put; }
+                    }
+                }
+                return write(...args);
+            }
+            """))
         quick_workflow.route(origin+'/dist/workflow-images.js',lambda route:route.fulfill(
             content_type='text/javascript',body="""
             import {inspectScreenshot as inspect} from './workflow-images.js?fixture';
@@ -2148,11 +2175,48 @@ try:
         assert stored_readings()['individuals'][0]['normal']==[None,None,9]
         assert stored_readings()['stock'].get('701') is None
         save_readings=quick.locator('#resultReadingSave')
-        save_readings.get_by_text('保存する読取値（スキル1枠・素材1種類）').click()
+        save_readings.get_by_text('未保存の読取値（スキル1枠・素材1種類）').click()
         expect(save_readings).to_contain_text('通常スキル 2　Lv.4')
         expect(save_readings).to_contain_text('架空の素材　0個')
         expect(save_readings).not_to_contain_text('通常スキル 1')
         assert quick.evaluate('document.documentElement.scrollWidth===innerWidth')
+        save_button=save_readings.get_by_role('button',name='表示した読取値を育成計画に保存')
+        def hold_reading_save():
+            attempts=quick.evaluate('window.workflowWriteAttempts')
+            quick.evaluate('window.holdNextWorkflowWrite=true; window.finishWorkflowWrite=undefined;')
+            save_button.evaluate('button => { button.click(); button.click(); }')
+            quick.wait_for_function('typeof window.finishWorkflowWrite === "function"')
+            expect(save_readings.get_by_role('button',name='保存中…')).to_be_disabled()
+            return attempts
+        attempts=hold_reading_save()
+        quick.evaluate('window.finishWorkflowWrite(false)')
+        expect(save_readings).to_contain_text('読取値を保存できませんでした')
+        assert quick.evaluate('window.workflowWriteAttempts')==attempts+1
+        quick.locator('a[data-view="goals"]').click()
+        expect(quick.get_by_label('通常スキル 2 現在')).to_have_value('4')
+        quick.locator('#calculate').click()
+        expect(quick.locator('#resultData')).to_contain_text('必要QP 1,600')
+        expect(save_readings).to_contain_text('スキル1枠・素材1種類')
+        assert stored_readings()['individuals'][0]['normal']==[None,None,9]
+        assert stored_readings()['stock'].get('701') is None
+
+        quick.reload()
+        quick.locator('a[data-view="goals"]').click()
+        expect(quick.get_by_label('通常スキル 2 現在')).to_have_value('')
+        expect(quick.locator('#captures article')).to_have_count(0)
+        quick.locator('a[data-view="import"]').click()
+        quick.locator('#screenshots').set_input_files([
+            saved_photo('provisional-levels.png',b'after failed save'),
+            {'name':'provisional-stock.png','mimeType':'image/png','buffer':base64.b64decode(widescreen)},
+        ])
+        expect(quick.locator('#intakeSummary')).to_have_text('読み取り完了 2枚')
+        quick.locator('a[data-view="goals"]').click()
+        quick.locator('#calculate').click()
+        expect(quick.locator('#resultData')).to_contain_text('必要QP 1,600')
+        save_readings.get_by_text('未保存の読取値（スキル1枠・素材1種類）').click()
+        hold_reading_save()
+        quick.evaluate('window.finishWorkflowWrite(false)')
+        expect(save_readings).to_contain_text('読取値を保存できませんでした')
         save_readings.get_by_role('button',name='表示した読取値を育成計画に保存').click()
         expect(save_readings).to_contain_text('スキル1枠・素材1種類を育成計画に保存しました')
         expect(quick.locator('#calculationStatus')).not_to_contain_text('まだ育成計画に保存されていません')
@@ -2177,6 +2241,50 @@ try:
         expect(quick.get_by_label('通常スキル 1 現在')).to_have_value('')
         expect(quick.get_by_label('通常スキル 2 現在')).to_have_value('4')
         print('PASS explicit reading save persists only used values and reproduces costs and shortage without screenshots')
+
+        quick.set_viewport_size({'width':1200,'height':900})
+        for committed in [False,True]:
+            quick.goto(origin+'/dist/index.html#goals')
+            quick.reload()
+            quick.locator('#settings').click()
+            quick.once('dialog',lambda dialog:dialog.accept())
+            concurrent_plan={**empty,'individuals':[{**partial_plan['individuals'][0],'normal':[8,None,None]}]}
+            quick.locator('#backupIn').set_input_files(json_input(concurrent_plan))
+            expect(quick.locator('#settingsStatus')).to_contain_text('計画を読み込みました')
+            expect(quick.locator('#saveStatus')).to_have_text('自動保存済み')
+            quick.keyboard.press('Escape')
+            quick.locator('a[data-view="import"]').click()
+            quick.locator('#screenshots').set_input_files([
+                saved_photo('provisional-levels.png',b'concurrent save'),
+                {'name':'provisional-stock.png','mimeType':'image/png','buffer':base64.b64decode(widescreen)},
+            ])
+            expect(quick.locator('#intakeSummary')).to_have_text('読み取り完了 2枚')
+            quick.locator('#openReview').click()
+            quick.get_by_role('link',name='育成目標を設定').click()
+            quick.get_by_label('通常スキル 2 目標').select_option('9')
+            quick.locator('#calculate').click()
+            expect(quick.locator('#resultData')).to_contain_text('必要QP 800')
+            expect(quick.locator('#saveStatus')).to_have_text('自動保存済み',use_inner_text=False)
+            save_readings.get_by_text('未保存の読取値（スキル2枠・素材1種類）').click()
+            assert quick.evaluate('document.documentElement.scrollWidth===innerWidth')
+            hold_reading_save()
+            stock_input=quick.get_by_label('架空の素材の所持数')
+            stock_input.fill('2')
+            stock_input.press('Tab')
+            quick.locator('a[data-view="goals"]').click()
+            quick.get_by_label('通常スキル 3 現在').select_option('8')
+            quick.evaluate('(ok) => window.finishWorkflowWrite(ok)',committed)
+            expect(quick.locator('#saveStatus')).to_have_text('自動保存済み')
+            restored=stored_readings()
+            assert restored['individuals'][0]['normal']==[8,4 if committed else None,8]
+            assert restored['individuals'][0]['normalTargets']==[10,9,10]
+            assert restored['stock']['701']==2
+            quick.reload()
+            quick.locator('#calculate').click()
+            expected=9 if committed else 12
+            expect(quick.locator('#resultData')).to_contain_text(f'必要QP {expected*100:,}')
+            saved_totals(expected,2,expected-2)
+        print('PASS failed and successful staged saves preserve edits queued during the write at desktop width')
 
         quick.goto(origin+'/dist/verification.html')
         quick.locator('#auditScreenshots').set_input_files({**synthetic,'name':'check-candidates.png'})

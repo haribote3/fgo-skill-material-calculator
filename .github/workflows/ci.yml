@@ -101,7 +101,7 @@ jobs:
           curl "${curl_options[@]}" "$site/ocr-worker.js" -o "$RUNNER_TEMP/pages-ocr-worker.js"
           curl "${curl_options[@]}" "$site/jpn.traineddata.gz" -o "$RUNNER_TEMP/pages-jpn.gz"
           gzip -t "$RUNNER_TEMP/pages-jpn.gz"
-          for file in index.html verification.html app.js verification.js build-info.js layout-core.js workflow-data.js workflow-images.js outlined-numbers.js append-digit-templates.js; do
+          for file in index.html verification.html app.css app.js verification.js build-info.js layout-core.js workflow-data.js workflow-images.js outlined-numbers.js append-digit-templates.js; do
             curl "${curl_options[@]}" "$site/$file?build=$GITHUB_SHA" -o "$RUNNER_TEMP/$file"
             cmp "validated-build/$file" "$RUNNER_TEMP/$file"
           done
