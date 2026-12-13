@@ -131,6 +131,21 @@ test('append checks a resolved eight for a lower loop and withholds conflicting 
   uncertain.length = 0;
   assert.deepEqual(suggestOutlinedRow(source, layout, examples, {...check, crop:() => smallUpperLoop}), [0, 0, 0, null, 0]);
   assert.deepEqual(uncertain, [[3, [8, 6]]]);
+
+  removed = 0;
+  const moreDistantSix = eight.pixels.map((pixel, i) =>
+    pixel && i % 11 >= 2 && i % 11 <= 8 && i >= 22 && i < 121 && removed++ < 5 ? 0 : pixel);
+  const distantExamples = [...samples, {level:6, pixels:moreDistantSix}];
+  let baseline;
+  const locate = (_positions, y) => { baseline = y; };
+  uncertain.length = 0;
+  assert.deepEqual(suggestOutlinedRow(source, layout, distantExamples, check), [0, 0, 0, 6, 0]);
+  assert.deepEqual(uncertain, []);
+  const changesWithBaseline = (_x, y) => y === baseline ? lowerLoop : twoLoops;
+  assert.deepEqual(suggestOutlinedRow(source, layout, distantExamples, {...check, locate, crop:changesWithBaseline}),
+    [0, 0, 0, null, 0]);
+  assert.deepEqual(uncertain, [[3, [8, 6]]]);
+  assert.deepEqual(suggestOutlinedRow(source, layout, distantExamples, {...check, crop:() => twoLoops}), labels);
 });
 
 test('verification rechecks only the ambiguous normal digit and offers both levels', () => {

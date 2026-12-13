@@ -606,10 +606,23 @@ export function suggestReading(row: Reading, pack: Learning, partialAtlas = fals
       });
     };
     const primary = read(row.screen);
-    const alternate = row.screen === 'append' && !primary.every(observed) ? read('exchange') : [];
+    const sixOrFiveWithEight = (entry: DigitReading) => entry.candidates?.length === 2 &&
+      entry.candidates.includes(8) && (entry.candidates.includes(5) || entry.candidates.includes(6));
+    const alternate = row.screen === 'append' &&
+      (!primary.every(observed) || primary.some(sixOrFiveWithEight)) ? read('exchange') : [];
     const preferExchange = alternate.filter(observed).length > primary.filter(observed).length;
     row.outlineScreen = preferExchange ? 'exchange' : row.screen;
     const detected = preferExchange ? alternate : primary;
+    if (!preferExchange && alternate.length &&
+        primary.filter(({value}, i) => value !== null && value > 0 && value === alternate[i].value).length >= 2 &&
+        primary.every(({value}, i) => value === null || value === alternate[i].value)) {
+      // Require the other layout to agree on the row before resolving a contested digit.
+      for (const [i, entry] of primary.entries()) {
+        const {value} = alternate[i];
+        if (sixOrFiveWithEight(entry) && (value === 5 || value === 6) && entry.candidates?.includes(value))
+          detected[i] = alternate[i];
+      }
+    }
     if (digitMode === 'calculator' && digitCrop && row.screen === 'normal' && detected.every(entry => !observed(entry))) {
       const shifted = suggestOutlinedRow(outline, 'normal', fallbackSkillTemplates('normal'), {
         crop: digitCrop, realignNormal: true, uncertain: () => {},
