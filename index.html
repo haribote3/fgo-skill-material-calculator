@@ -23,6 +23,7 @@
           <h1 id="importTitle">スクショ取込</h1>
           <button id="openReview" type="button" disabled hidden>読み取り結果を見る</button>
         </div>
+        <button id="calculateSavedPlan" class="secondary" type="button" hidden>保存済みの計画で再計算</button>
         <div id="drop" class="drop-zone">
           <div><h2 class="desktop-tip">スクショをドロップ</h2><p>通常スキル・アペンドスキル・素材所持数の一覧をまとめて選べます。</p></div>
           <div class="row-actions">
@@ -66,6 +67,13 @@
         <div class="heading"><h1 id="goalsTitle">育成目標</h1></div>
         <div class="goals-grid">
           <div class="panel goal-picker">
+            <div class="goal-filters">
+              <label class="label-wrap"><span>名前</span><input id="goalSearch" type="search" placeholder="サーヴァント名で検索"></label>
+              <label class="label-wrap"><span>クラス</span><select id="goalClass"><option value="">すべて</option></select></label>
+            </div>
+            <div class="goal-filter-summary" id="goalFilterSummary" hidden>
+              <p id="goalFilterCount" class="status" role="status"></p><button id="clearGoalFilters" class="text-button" type="button">絞り込み解除</button>
+            </div>
             <label for="goalServant">編集するサーヴァント</label><select id="goalServant"></select>
             <div class="row-actions"><button id="addServant" class="secondary" type="button">追加</button><button id="removeServant" class="quiet" type="button">一覧から外す</button></div>
           </div>
@@ -99,7 +107,7 @@
       <div id="editPreview"></div>
       <div id="editFields"></div>
       <p id="editStatus" class="status" role="status"></p>
-      <div class="row-actions editor-actions"><button type="submit">この内容で確定</button><button id="confirmAndCalculate" class="secondary" type="submit" hidden>確定して再計算</button><button id="discardRow" class="text-button danger" type="button">読み取り結果から除外</button></div>
+      <div class="row-actions editor-actions"><button type="submit">この内容で確定</button><button id="confirmAndNext" class="secondary" type="submit" hidden>確定して次へ</button><button id="confirmAndCalculate" class="secondary" type="submit" hidden>確定して再計算</button><button id="discardRow" class="text-button danger" type="button">読み取り結果から除外</button></div>
     </form>
   </dialog>
   <dialog id="preferences" aria-labelledby="settingsTitle">

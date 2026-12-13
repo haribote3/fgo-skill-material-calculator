@@ -1463,6 +1463,38 @@ try:
             return canvas.toDataURL().split(',')[1];
         }""")
         assert verification.evaluate("""async data => {
+            const file=new File([Uint8Array.from(atob(data),c=>c.charCodeAt(0))],'normal-numerals.png');
+            const expectedReadings=async module=>Promise.all([{recoverSkillDigits:true},{recheckSkillDigits:true}].map(async options=>{
+                const {rows}=await module.inspectScreenshot(file,'a'.repeat(64),module.emptyLearning(),'normal',true,options);
+                return rows.map(row=>[row.readLevels,row.levelCandidates]);
+            }));
+            const original=await expectedReadings(await import('./workflow-images.js?normal-template-default'));
+            const proto=CanvasRenderingContext2D.prototype;
+            const font=Object.getOwnPropertyDescriptor(proto,'font'), drawText=proto.fillText, stroke=proto.stroke;
+            const digitCanvas=ctx=>[11,20].includes(ctx.canvas.width) && ctx.canvas.height===13;
+            try {
+                for (const family of ['serif','monospace']) {
+                    Object.defineProperty(proto,'font',{...font,set(value) {
+                        font.set.call(this,digitCanvas(this) ? 'bold 14px '+family : value);
+                    }});
+                    proto.fillText=function(...args) {
+                        if (digitCanvas(this)) throw new Error('Skill templates must not render text');
+                        return drawText.apply(this,args);
+                    };
+                    proto.stroke=function(...args) {
+                        if (digitCanvas(this)) throw new Error('Skill templates must not render paths');
+                        return stroke.apply(this,args);
+                    };
+                    const readings=await expectedReadings(await import('./workflow-images.js?normal-template-'+family));
+                    if (JSON.stringify(readings)!==JSON.stringify(original)) return false;
+                }
+                return original.every(rows=>rows[0][0].every(level=>level===10) && rows[1][0].join(',')==='1,9,0');
+            } finally {
+                Object.defineProperty(proto,'font',font);
+                proto.fillText=drawText;proto.stroke=stroke;
+            }
+        }""",ten_grid)
+        assert verification.evaluate("""async data => {
             const {inspectScreenshot,loadLearning}=await import('./workflow-images.js');
             const {addOutlineExamples,trainOutlinedRow}=await import('./outlined-numbers.js');
             const {readWorkflow,saveWorkflow}=await import('./workflow-data.js');
@@ -1595,6 +1627,28 @@ try:
         isolated.get_by_label('サーヴァント',exact=True).fill('268')
         isolated.get_by_role('button',name='この内容で確定').click()
         expect(isolated.locator('#goalServant option')).to_have_text(['剣 検証サーヴァント','弓 テスト137'])
+        goal_search=isolated.locator('#goalSearch')
+        goal_class=isolated.locator('#goalClass')
+        goal_search.fill('テスト１３７')
+        goal_class.select_option('剣')
+        expect(isolated.locator('#goalServant')).to_be_disabled()
+        expect(isolated.locator('#bulkApply')).to_be_disabled()
+        expect(isolated.locator('#calculate')).to_be_enabled()
+        goal_class.select_option('弓')
+        expect(isolated.locator('#goalServant option')).to_have_text(['弓 テスト137'])
+        expect(isolated.locator('#goalFilterCount')).to_have_text('1騎 ／ 全2騎')
+        isolated.locator('.bulk-options summary').click()
+        isolated.locator('#bulkFields').get_by_label('通常',exact=True).select_option('9')
+        expect(isolated.locator('#bulkApply')).to_have_text('表示中の1騎に適用')
+        isolated.locator('#bulkApply').click()
+        expect(isolated.locator('#saveStatus')).to_have_text('自動保存済み')
+        assert isolated.evaluate("""async () => Object.fromEntries((await (await import('./workflow-data.js')).readWorkflow())
+          .plan.individuals.map(person=>[person.collectionNo,person.normalTargets]))""")=={'268':[10]*3,'137':[9]*3}
+        isolated.locator('#clearGoalFilters').click()
+        expect(isolated.locator('#goalServant option')).to_have_text(['剣 検証サーヴァント','弓 テスト137'])
+        isolated.set_viewport_size({'width':320,'height':740})
+        assert isolated.evaluate('document.documentElement.scrollWidth===innerWidth')
+        isolated.set_viewport_size({'width':375,'height':812})
         isolated.locator('#goalServant').select_option('137')
         expect(isolated.get_by_label('通常スキル 3 現在')).to_have_value('10')
         isolated.get_by_label('通常スキル 3 目標').select_option('9')
@@ -1974,6 +2028,10 @@ try:
                 if (file.name==='approve-stock.png') capture.rows.forEach(row => {
                     Object.assign(row,{code:'701',count:null,countCandidate:0});
                 });
+                if (file.name==='sequence-stock.png') capture.rows.forEach((row,i) => {
+                    Object.assign(row,{code:i===0?'701':'7030',count:null,countCandidate:undefined,
+                        numberOptions:[],enlargedNumberOptions:[],glyphs:undefined});
+                });
                 if (file.name==='check-candidates.png' || file.name==='calculate-candidates.png') {
                     capture.rows.length=1;
                     const calculator=file.name==='calculate-candidates.png';
@@ -2268,7 +2326,8 @@ try:
         expect(quick.get_by_label('通常スキル 1 現在')).to_have_value('')
         expect(quick.get_by_label('通常スキル 2 現在')).to_have_value('4')
         expect(quick.get_by_label('通常スキル 2 目標')).to_have_value('10')
-        quick.locator('#calculate').click()
+        quick.locator('a[data-view="import"]').click()
+        quick.get_by_role('button',name='保存済みの計画で再計算').click()
         expect(quick.locator('#resultData')).to_contain_text('必要QP 1,600')
         saved_totals(16,0,16)
         expect(quick.locator('#calculationStatus')).to_contain_text('未読・未入力の1枠')
@@ -2276,6 +2335,7 @@ try:
         quick.locator('a[data-view="import"]').click()
         quick.locator('#screenshots').set_input_files(saved_photo('provisional-levels.png',b'after reload'))
         expect(quick.locator('#intakeSummary')).to_have_text('読み取り完了 1枚')
+        expect(quick.locator('#calculateSavedPlan')).to_be_hidden()
         quick.locator('a[data-view="goals"]').click()
         expect(quick.get_by_label('通常スキル 1 現在')).to_have_value('')
         expect(quick.get_by_label('通常スキル 2 現在')).to_have_value('4')
@@ -2324,6 +2384,30 @@ try:
             expect(quick.locator('#resultData')).to_contain_text(f'必要QP {expected*100:,}')
             saved_totals(expected,2,expected-2)
         print('PASS failed and successful staged saves preserve edits queued during the write at desktop width')
+
+        quick.goto(origin+'/dist/index.html')
+        expect(quick.locator('#calculateSavedPlan')).to_be_visible()
+        quick.locator('#screenshots').set_input_files({
+            'name':'sequence-stock.png','mimeType':'image/png','buffer':base64.b64decode(widescreen),
+        })
+        quick.locator('#openPendingReview').click()
+        expect(quick.locator('#reviewCounts')).to_have_text('要確認 2件 ／ 全2件')
+        quick.locator('#reviewTable .table-row-button').first.click()
+        form=quick.locator('#rowEditor')
+        material_name=form.get_by_label('素材',exact=True)
+        expect(material_name).to_have_value('架空の素材')
+        form.get_by_label('所持数').fill('15')
+        form.get_by_role('button',name='確定して次へ').click()
+        expect(material_name).to_have_value('架空の銀素材')
+        expect(form.get_by_role('button',name='確定して次へ')).to_have_count(0)
+        form.get_by_label('所持数').fill('7')
+        form.get_by_role('button',name='この内容で確定').click()
+        expect(form).to_be_hidden()
+        expect(quick.locator('#reviewCounts')).to_have_text('要確認 0件 ／ 全2件')
+        expect(quick.locator('#saveStatus')).to_have_text('自動保存済み',use_inner_text=False)
+        stock=stored_readings()['stock']
+        assert stock['701']==15 and stock['7030']==7
+        print('PASS sequential repair follows the pending queue and persists both confirmed stock counts')
 
         quick.goto(origin+'/dist/verification.html')
         quick.locator('#auditScreenshots').set_input_files({**synthetic,'name':'check-candidates.png'})

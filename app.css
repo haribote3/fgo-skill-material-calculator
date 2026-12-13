@@ -495,6 +495,19 @@ tbody tr:last-child td {
   min-width: 0;
   gap: .8rem;
 }
+.goal-filters {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: .6rem;
+}
+.goal-filters input { min-width: 0; }
+.goal-filter-summary {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: .4rem;
+}
+#calculateSavedPlan { margin-bottom: .75rem; }
 .bulk-options {
   padding: .7rem 0;
   border-block: 1px solid var(--line);

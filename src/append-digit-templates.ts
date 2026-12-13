@@ -1,9 +1,7 @@
 import type { OutlineExample } from './outlined-numbers.js';
 import type { SkillLevel } from './skill-core.js';
 
-// These masks freeze the synthetic Arial and sans-serif numeric templates
-// used by the calibrated Chromium build. Canvas text rendering otherwise
-// substitutes local fonts, which can turn an actual 5 or 6 into an 8.
+// Fixed masks of the synthetic numbers used to calibrate skill recognition.
 // Each number encodes one row, with the leftmost pixel in the low bit.
 type Mask = readonly [level: SkillLevel, rows: readonly number[]];
 
@@ -35,3 +33,14 @@ const decode = ([level, rows]: Mask): OutlineExample => {
 
 export const appendDigitTemplates = common.map(decode);
 export const appendAngularTemplates = append.map(decode);
+
+// Normal skills use the same digits, with their own angled 1 and 10 strokes.
+// The angled 9 is identical in both displays.
+const normalStrokes: readonly Mask[] = [
+  [1, [0x000, 0x040, 0x070, 0x078, 0x040, 0x040, 0x040, 0x040, 0x040, 0x040, 0x040, 0x000, 0x000]],
+  [1, [0x080, 0x0e0, 0x0f8, 0x0f8, 0x0f8, 0x0e0, 0x0e0, 0x0e0, 0x0e0, 0x0e0, 0x0e0, 0x000, 0x000]],
+  [10, [0x00080, 0x0f0e0, 0x1f8f8, 0x39cf8, 0x30ce8, 0x30ce0, 0x30ce0, 0x30ce0, 0x39ce0, 0x1f8e0, 0x1f8e0, 0x06000, 0x00000]],
+];
+
+export const normalDigitTemplates = [...appendDigitTemplates, ...normalStrokes.map(decode),
+  ...appendAngularTemplates.filter(example => example.level === 9)];

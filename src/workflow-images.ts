@@ -1,4 +1,4 @@
-import { appendAngularTemplates, appendDigitTemplates } from './append-digit-templates.js';
+import { appendAngularTemplates, appendDigitTemplates, normalDigitTemplates } from './append-digit-templates.js';
 import { CONFIG, detectScreenLayout, H, W, type Screen } from './layout-core.js';
 import { addLocalReference, imageDigest, localImageFeature } from './local-references.js';
 import { featureDistances, isId, MAX_REFS, validateLibrary, type Feature, type Rect, type Reference } from './recognition-core.js';
@@ -262,7 +262,6 @@ function fillMissingCountTemplates(pack: TemplatePack, wide = false) {
   const missing = templateCoverage(recent);
   return mergeTemplates(recent, fallback.templates.filter(template => missing.includes(template.char)));
 }
-let skillFontExamples: OutlinePack['examples'] | undefined;
 function lockedSkillTemplates() {
   const examples: OutlinePack['examples'] = [];
   // Locked slots use a short white dash. Its spacing is the same as a one-digit level.
@@ -279,56 +278,9 @@ function lockedSkillTemplates() {
   return examples;
 }
 
-function genericSkillTemplates() {
-  if (skillFontExamples) return skillFontExamples;
-  const examples = lockedSkillTemplates();
-  for (const family of ['Arial', 'sans-serif'])
-    for (const level of [1, 2, 3, 4, 5, 6, 7, 8, 9, 10] as SkillLevel[]) {
-      const w = level === 10 ? 20 : 11;
-      const ctx = glyphCanvas(w, 13);
-      ctx.font = `bold 14px ${family}`;
-      ctx.textAlign = 'right';
-      ctx.fillStyle = '#fff';
-      ctx.fillText(String(level), w - 1, 11, w - 2);
-      const rgba = ctx.getImageData(0, 0, w, 13).data;
-      examples.push({ level, pixels: Array.from({ length: w * 13 }, (_, i) => rgba[i * 4 + 3] >= 160 ? 1 : 0) });
-    }
-  skillFontExamples = examples;
-  return examples;
-}
-function angularSkillGlyph(level: 1 | 9 | 10, thickness: number): OutlinePack['examples'][number] {
-  const width = level === 10 ? 20 : 11;
-  const ctx = glyphCanvas(width, 13);
-  ctx.strokeStyle = '#fff';
-  ctx.lineWidth = thickness;
-  // The outlined "1" has an angled top and a straight stem with no foot.
-  if (level === 1 || level === 10) {
-    ctx.beginPath();
-    ctx.moveTo(3, 4);
-    ctx.lineTo(6.5, 2);
-    ctx.lineTo(6.5, 11);
-    ctx.stroke();
-  }
-  if (level === 10) {
-    ctx.beginPath();
-    ctx.ellipse(14, 6, 3, 4.5, 0, 0, Math.PI * 2);
-    ctx.stroke();
-  }
-  if (level === 9) {
-    ctx.beginPath();
-    ctx.ellipse(5.4, 4.6, 2.6, 2.8, 0, 0, Math.PI * 2);
-    ctx.stroke();
-    ctx.beginPath();
-    ctx.moveTo(8, 4.7);
-    ctx.bezierCurveTo(8.1, 8.8, 7.1, 11.5, 3.8, 10.2);
-    ctx.stroke();
-  }
-  const pixels = ctx.getImageData(0, 0, width, 13).data;
-  return {level, pixels: Array.from({length: width * 13}, (_, i) => pixels[i * 4 + 3] >= 160 ? 1 : 0)};
-}
-
-let normalSkillFontExamples: OutlinePack['examples'] | undefined;
-const exchangeSkillExamples = [...lockedSkillTemplates(), ...appendDigitTemplates];
+const lockedSkills = lockedSkillTemplates();
+const normalSkillExamples = [...lockedSkills, ...normalDigitTemplates];
+const exchangeSkillExamples = [...lockedSkills, ...appendDigitTemplates];
 const appendSkillExamples = [...exchangeSkillExamples, ...appendAngularTemplates, ...appendStrokeVariants()];
 function appendStrokeVariants(): OutlinePack['examples'] {
   // Aggregate 1 and 9 strokes at several weights and baselines for the narrower five-slot row.
@@ -350,9 +302,7 @@ function appendStrokeVariants(): OutlinePack['examples'] {
 function fallbackSkillTemplates(screen: SkillScreen) {
   if (screen === 'exchange') return exchangeSkillExamples;
   if (screen === 'append') return appendSkillExamples;
-  normalSkillFontExamples ??= [...genericSkillTemplates(), angularSkillGlyph(1, 1.8), angularSkillGlyph(1, 2.6),
-    angularSkillGlyph(9, 2.1), angularSkillGlyph(10, 2.5)];
-  return normalSkillFontExamples;
+  return normalSkillExamples;
 }
 export function portraitForAtlas(row: Exclude<Reading, {screen: 'items'}>, portrait: PortraitFeatures) {
   if (row.screen !== 'normal') return portrait;
