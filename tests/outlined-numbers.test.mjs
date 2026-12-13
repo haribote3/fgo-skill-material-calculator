@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import {appendDigitTemplates} from '../dist/append-digit-templates.js';
 import {
   addOutlineExamples, emptyOutlinePack, hasNormalNineTail, recheckNormalMiddleNine, trainOutlinedRow, suggestOutlinedRow,
   validateOutlinePack, outlinedPixels, emptyOutlineCoins, suggestOutlinedCoins, validateOutlineCoins, addOutlinedCoins, trainOutlinedCoins,
@@ -146,6 +147,45 @@ test('append checks a resolved eight for a lower loop and withholds conflicting 
     [0, 0, 0, null, 0]);
   assert.deepEqual(uncertain, [[3, [8, 6]]]);
   assert.deepEqual(suggestOutlinedRow(source, layout, distantExamples, {...check, crop:() => twoLoops}), labels);
+});
+
+test('append checks a five one pixel lower even when the six is distant or absent', () => {
+  const [five, six, nine] = [5, 6, 9].map(level => appendDigitTemplates.find(example => example.level === level));
+  const eight = {level:8, pixels:[...Array(11).fill(0), ...five.pixels.slice(0, -11)]};
+  const width = 122, height = 134;
+  const row = (neighborOffset = 0) => {
+    const outline = {width, height, white:new Uint8Array(width * height), gold:new Uint8Array(width * height)};
+    const mark = (plane, x, y) => { plane[Math.round(y) * width + Math.round(x)] = 1; };
+    for (let slot = 0; slot < 5; slot++) {
+      const x = 110 - (4 - slot) * 18.5;
+      const y = 91 + (slot === 4 ? 0 : neighborOffset);
+      const {pixels} = slot === 4 ? eight : nine;
+      for (const [i, pixel] of pixels.entries()) {
+        if (pixel) mark(outline.gold, x - 5 + i % 11, y - 6 + Math.floor(i / 11));
+      }
+      if (slot > 0) for (let dy = -3; dy <= 3; dy++)
+        mark(outline.white, x - 9.25 - dy * .53, 91 + neighborOffset + dy);
+    }
+    return outline;
+  };
+  const openFive = goldLoops(false, false);
+  for (const [i, pixel] of eight.pixels.entries()) {
+    if (!pixel) continue;
+    const x = (i % 11) * 3, y = Math.floor(i / 11) * 3;
+    for (let dy = 0; dy < 3; dy++) for (let dx = 0; dx < 3; dx++)
+      openFive.data.set([241, 217, 91, 255], ((y + dy) * openFive.width + x + dx) * 4);
+  }
+  assert.deepEqual(suggestOutlinedRow(row(1), 'append', [five, six, eight, nine]), [9, 9, 9, 9, 5]);
+
+  for (const examples of [[five, six, eight, nine], [five, eight, nine]]) {
+    const uncertain = [];
+    const check = {crop:() => openFive, uncertain:(slot, levels) => uncertain.push([slot, levels])};
+    assert.deepEqual(suggestOutlinedRow(row(), 'append', examples), [9, 9, 9, 9, 8]);
+    assert.deepEqual(suggestOutlinedRow(row(), 'append', examples, check), [9, 9, 9, 9, null]);
+    assert.deepEqual(uncertain, [[4, [8, 5]]]);
+    assert.deepEqual(suggestOutlinedRow(row(), 'append', examples, {...check, crop:() => goldLoops(true, true)}),
+      [9, 9, 9, 9, 8]);
+  }
 });
 
 test('verification rechecks only the ambiguous normal digit and offers both levels', () => {

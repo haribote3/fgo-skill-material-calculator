@@ -660,35 +660,36 @@ export function suggestOutlinedRow(source: Outline, layout: SkillLayout, example
       check.uncertain(slot, candidates);
     }
   }
-  if (layout === 'append' && byLevel.has(6)) {
+  if (layout === 'append') {
     const {positions, y} = best!;
     for (const [slot, level] of read.entries()) {
       if (level !== 8) continue;
       const x = positions[slot];
       const distance = rankedDistance(8, x, y);
-      const sixDistance = rankedDistance(6, x, y);
+      const sixDistance = byLevel.has(6) ? rankedDistance(6, x, y) : Infinity;
       const margin = sixDistance - distance;
       const closeFive = byLevel.has(5) && rankedDistance(5, x, y) <= distance + .035 && [-.75, .75].some(dx => {
         const shifted = x + dx, five = rankedDistance(5, shifted, y);
         return five <= .47 && five + .07 <= rankedDistance(8, shifted, y);
       });
-      if (margin > .20 && !closeFive) continue;
-
-      const crops = [0, -.75, .75].map(dx => measureSkillDigit(check.crop(x + dx, y)));
       // Whole-row alignment can put the top bar of a five too low in its mask.
-      // An open shape and a clear single-digit match at a different baseline warrant review.
-      const openDigit = crops.every(measurements => measurements.every(holes => !holes.length));
-      const shiftedFive = openDigit && byLevel.has(5) && [-2, -1, 1, 2].some(dy => {
+      // Check the vertical match independently of the distance to six.
+      const shiftedFive = !closeFive && byLevel.has(5) && [-2, -1, 1, 2].some(dy => {
         const shiftedY = y + dy;
         const five = rankedDistance(5, x, shiftedY);
         return five <= .47 && contenders.every(other => other === 5 || rankedDistance(other, x, shiftedY) >= five + .06);
       });
-      if (openDigit && (closeFive || shiftedFive)) {
+      const checkFive = closeFive || shiftedFive;
+      const checkSix = margin <= .20;
+      if (!checkFive && !checkSix) continue;
+
+      const crops = [0, -.75, .75].map(dx => measureSkillDigit(check.crop(x + dx, y)));
+      if (checkFive && crops.every(measurements => measurements.every(holes => !holes.length))) {
         read[slot] = null;
         check.uncertain(slot, [8, 5]);
         continue;
       }
-      if (margin > .20) continue;
+      if (!checkSix) continue;
       const lowerLoopVotes = crops.filter(loops => loops.every(hasOnlyLowerSkillLoop)).length;
       // Compression can erase a loop at the strongest threshold. Require both
       // other thresholds to agree in all crops before accepting a faint six.
