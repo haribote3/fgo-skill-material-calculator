@@ -307,9 +307,14 @@ function skillDigitLoops({data, width, height}: ImageData, contrast: number, whi
 
 const measureSkillDigit = (glyph: ImageData) => [32, 47, 60].map(contrast => skillDigitLoops(glyph, contrast));
 
-function hasAppendFiveStrokes({width, pixels}: Strip) {
-  const ink = (row: number, from: number, to: number) =>
-    pixels.slice(row * width + from, row * width + to).reduce((sum, pixel) => sum + pixel, 0);
+function stripInk({width, pixels}: Strip, row: number, from: number, to: number) {
+  let ink = 0;
+  for (let column = from; column < to; column++) ink += pixels[row * width + column];
+  return ink;
+}
+
+function hasAppendFiveStrokes(strip: Strip) {
+  const ink = (row: number, from: number, to: number) => stripInk(strip, row, from, to);
   // A five has a top bar, a left stem above the middle bar, and a right
   // stroke below it. A missing loop by itself is common on faint eights.
   return [0, 1].some(row => ink(row, 2, 9) >= 5) &&
@@ -319,8 +324,30 @@ function hasAppendFiveStrokes({width, pixels}: Strip) {
     [9, 10, 11].some(row => ink(row, 2, 9) >= 5);
 }
 
+function hasAppendSixStrokes(strip: Strip) {
+  const ink = (row: number, from: number, to: number) => stripInk(strip, row, from, to);
+  const left = (row: number) => strip.pixels.slice(row * strip.width, (row + 1) * strip.width).indexOf(1);
+  // The upper hook turns inward, leaving a gap on the right before the
+  // lower bowl. The left side widens toward the bowl without an eight's
+  // pinched waist. A broken upper loop alone can also leave one hole.
+  return [1, 2].some(row => ink(row, 2, 9) >= 4) &&
+    ink(3, 7, 10) > 0 && ink(4, 5, 10) === 0 && ink(5, 8, 10) === 0 &&
+    [3, 4, 5, 6].every(row => ink(row, 1, 5) > 0) &&
+    left(5) < left(3) && left(5) <= left(4) && left(6) <= left(4) &&
+    [7, 8, 9].every(row => ink(row, 1, 5) > 0 && ink(row, 6, 10) > 0) &&
+    [10, 11].some(row => ink(row, 2, 9) >= 4);
+}
+
 function hasOnlyLowerSkillLoop(holes: ReturnType<typeof skillDigitLoops>) {
   return holes.length === 1 && holes[0].y >= .59 && holes[0].area >= 25;
+}
+
+function stableAppendBowl(crops: ReturnType<typeof measureSkillDigit>[]) {
+  const loops = crops.flatMap(measurements => measurements.map(holes => holes[0]));
+  const areas = loops.map(loop => loop.area), centers = loops.map(loop => loop.y);
+  const smallest = Math.min(...areas);
+  return smallest >= 45 && Math.max(...areas) <= smallest * 1.5 &&
+    Math.max(...centers) - Math.min(...centers) <= .08;
 }
 
 function hasSmallUpperSkillLoop(holes: ReturnType<typeof skillDigitLoops>) {
@@ -676,6 +703,7 @@ export function suggestOutlinedRow(source: Outline, layout: SkillLayout, example
   }
   if (layout === 'append' && read.includes(8)) {
     addFallback(5);
+    const fiveRivals = contenders.filter(other => other !== 5);
     const {positions, y} = best!;
     for (const [slot, level] of read.entries()) {
       if (level !== 8) continue;
@@ -688,18 +716,29 @@ export function suggestOutlinedRow(source: Outline, layout: SkillLayout, example
         return five <= .47 && five + .07 <= rankedDistance(8, shifted, y);
       });
       // Whole-row alignment can put the top bar of a five too low in its mask.
-      // Check the vertical match independently of the distance to six.
-      const shiftedFives = !closeFive && byLevel.has(5) ? [-2, -1, 1, 2].map(dy => y + dy).filter(yy => {
-        const five = rankedDistance(5, x, yy);
-        return five <= .47 && contenders.every(other => other === 5 || rankedDistance(other, x, yy) >= five + .06);
-      }) : [];
-      const checkFive = closeFive || shiftedFives.length > 0;
+      let shiftedFive = false, distinctFive = false;
+      if (byLevel.has(5)) for (const dy of [-2, -1, 1, 2]) {
+        const yy = y + dy, five = rankedDistance(5, x, yy);
+        if (five > .47) continue;
+        const lead = Math.min(...fiveRivals.map(other => rankedDistance(other, x, yy))) - five;
+        shiftedFive ||= lead >= .06;
+        // When nine is still near, require both the characteristic strokes
+        // and a clear lead over the original reading, eight.
+        if (five <= .36 && (lead >= .06 || lead > 0 && rankedDistance(8, x, yy) >= five + .08) &&
+            hasAppendFiveStrokes(strip(outline, x, yy, 5))) {
+          distinctFive = true;
+          break;
+        }
+      }
+      const checkFive = closeFive || shiftedFive || distinctFive;
       const checkSix = margin <= .20;
-      if (!checkFive && !checkSix) continue;
+      const sixWithOpenHook = byLevel.has(6) && [0, -1, 1].some(dy =>
+        rankedDistance(6, x, y + dy) <= .47 && hasAppendSixStrokes(strip(outline, x, y + dy, 6)));
+      if (!checkFive && !checkSix && !sixWithOpenHook) continue;
 
       const crops = [0, -.75, .75].map(dx => measureSkillDigit(check.crop(x + dx, y)));
       if (checkFive && crops.every(measurements => measurements.every(holes => !holes.length))) {
-        if (shiftedFives.some(yy => rankedDistance(5, x, yy) <= .36 && hasAppendFiveStrokes(strip(outline, x, yy, 5)))) {
+        if (distinctFive) {
           read[slot] = 5;
           check.confirmAppendDigit?.(slot);
         } else {
@@ -708,8 +747,19 @@ export function suggestOutlinedRow(source: Outline, layout: SkillLayout, example
         }
         continue;
       }
-      if (!checkSix) continue;
       const lowerLoopVotes = crops.filter(loops => loops.every(hasOnlyLowerSkillLoop)).length;
+      if (sixWithOpenHook && lowerLoopVotes === crops.length && stableAppendBowl(crops)) {
+        read[slot] = 6;
+        check.confirmAppendDigit?.(slot);
+        continue;
+      }
+      if (!checkSix) {
+        if (sixWithOpenHook && lowerLoopVotes >= 2) {
+          read[slot] = null;
+          check.uncertain(slot, [8, 6]);
+        }
+        continue;
+      }
       // Compression can erase a loop at the strongest threshold. Require both
       // other thresholds to agree in all crops before accepting a faint six.
       const faintSix = margin <= .11 && crops.every(([soft, medium, strong]) =>
@@ -717,10 +767,7 @@ export function suggestOutlinedRow(source: Outline, layout: SkillLayout, example
       // Resampling can close the top of a six. A small second loop warrants review.
       const possibleClosedSix = margin <= .11 && crops.filter(([soft, medium]) =>
         hasSmallUpperSkillLoop(soft) && hasSmallUpperSkillLoop(medium)).length >= 2;
-      const stableLowerLoop = lowerLoopVotes === 3 && (margin <= .11 ||
-        contenders.every(other => other === 6 || other === 8 || rankedDistance(other, x, y) >= sixDistance) &&
-        [-.75, .75].every(dy => measureSkillDigit(check.crop(x, y + dy))
-          .every(holes => hasOnlyLowerSkillLoop(holes.map(hole => ({...hole, y: hole.y + dy / 13}))))));
+      const stableLowerLoop = margin <= .11 && lowerLoopVotes === crops.length;
       if (stableLowerLoop || faintSix) {
         read[slot] = 6;
         check.confirmAppendDigit?.(slot);

@@ -138,17 +138,13 @@ test('append checks a resolved eight for a lower loop and withholds conflicting 
   const moreDistantSix = eight.pixels.map((pixel, i) =>
     pixel && i % 11 >= 2 && i % 11 <= 8 && i >= 22 && i < 121 && removed++ < 5 ? 0 : pixel);
   const distantExamples = [...samples, {level:6, pixels:moreDistantSix}];
-  let baseline;
-  const locate = (_positions, y) => { baseline = y; };
   uncertain.length = 0;
-  assert.deepEqual(suggestOutlinedRow(source, layout, distantExamples, check), [0, 0, 0, 6, 0]);
-  assert.deepEqual(uncertain, []);
-  const changesWithBaseline = (_x, y) => y === baseline ? lowerLoop : twoLoops;
-  assert.deepEqual(suggestOutlinedRow(source, layout, distantExamples, {...check, locate, crop:changesWithBaseline}),
-    [0, 0, 0, null, 0]);
+  assert.deepEqual(suggestOutlinedRow(source, layout, distantExamples, check), [0, 0, 0, null, 0]);
   assert.deepEqual(uncertain, [[3, [8, 6]]]);
   assert.deepEqual(suggestOutlinedRow(source, layout, distantExamples, {...check, crop:() => twoLoops}), labels);
 });
+
+const decodeAppendMask = rows => rows.flatMap(row => Array.from({length:11}, (_, x) => row >> x & 1));
 
 function appendRowFromMasks(digits, {right = 110, baseline = 91, anchored = 4, neighborOffset = 0} = {}) {
   const width = 122, height = 134;
@@ -194,11 +190,11 @@ test('append checks a five one pixel lower even when the six is distant or absen
   }
 });
 
-test('Edge diagnostic masks recover both displaced fives in calculator and verification', () => {
+test('Edge diagnostic masks recover all six reported slots in calculator and verification', () => {
   const reportedMasks = [
     [0, 248, 252, 12, 12, 124, 252, 384, 384, 390, 206, 252, 0],
     [0, 248, 248, 12, 12, 252, 508, 384, 384, 390, 460, 252, 0],
-  ].map(rows => rows.flatMap(row => Array.from({length:11}, (_, x) => row >> x & 1)));
+  ].map(decodeAppendMask);
   // The diagnostic provides two masks, zero loops, and the slot locations.
   // Recreate the other slots and separators, with zeros outside the reported masks.
   const nine = appendDigitTemplates.find(example => example.level === 9).pixels;
@@ -231,6 +227,92 @@ test('Edge diagnostic masks recover both displaced fives in calculator and verif
   const learned = {screen:'append', outline, portrait:{}, code:'1', nameVerified:true, values:Array(5).fill(null)};
   suggestReading(learned, pack, false, () => noLoops, 'calculator');
   assert.deepEqual(learned.readLevels, want, 'A local template bank without fives uses the built-in five for the second pass');
+
+  const reports = [
+    {baseline:90, expected:[6, 5], masks:[
+      [0, 120, 252, 396, 6, 126, 206, 398, 390, 460, 252, 120, 0],
+      [0, 248, 252, 12, 12, 252, 460, 384, 384, 398, 252, 120, 0],
+    ], loops:[[[.70075, 85], [.69943, 90], [.70287, 85]], []]},
+    {baseline:91, expected:[6, 6], masks:[
+      [0, 120, 252, 140, 6, 254, 206, 398, 390, 460, 252, 120, 0],
+      [0, 240, 248, 140, 4, 254, 462, 398, 388, 396, 252, 112, 0],
+    ], loops:[[[.69376, 88], [.69288, 89], [.69648, 86]], [[.69372, 91], [.69562, 93], [.69509, 92]]]},
+  ];
+  for (const {baseline, expected, masks, loops} of reports) {
+    const pixels = masks.map(decodeAppendMask);
+    const outline = appendRowFromMasks([nine, nine, nine, ...pixels], {right:109, baseline});
+    // The original RGB crop is unavailable. Draw a hole with the reported
+    // area and nearest raster center at each of the three measured positions.
+    const glyphs = loops.map(probes => probes.map(([y, area]) => {
+      const glyph = goldLoops(false, false);
+      const rows = Math.ceil(area / 10);
+      const top = Math.round(y * glyph.height - (rows - 1) / 2);
+      const hole = new Set(Array.from({length:area}, (_, i) =>
+        (top + Math.floor(i / 10)) * glyph.width + 11 + i % 10));
+      for (const pixel of hole) for (const dy of [-1, 0, 1]) for (const dx of [-1, 0, 1]) {
+        const neighbor = pixel + dy * glyph.width + dx;
+        if (!hole.has(neighbor)) glyph.data.set([241, 217, 91, 255], neighbor * 4);
+      }
+      return glyph;
+    }));
+    const crop = x => {
+      const slot = x < 100 ? 0 : 1;
+      const center = slot === 0 ? 90.5 : 109;
+      const probe = x < center ? 1 : x > center ? 2 : 0;
+      return x > 80 ? glyphs[slot][probe] ?? noLoops : noLoops;
+    };
+    assert.deepEqual(suggestOutlinedRow(outline, 'append', examples), [9, 9, 9, 8, 8]);
+    const mixed = [];
+    const partial = suggestOutlinedRow(outline, 'append', examples, {
+      crop: x => x > 90.5 && x < 100 ? noLoops : crop(x),
+      uncertain: (slot, levels) => mixed.push([slot, levels]),
+    });
+    assert.equal(partial[3], null);
+    assert.ok(mixed.some(([slot, levels]) => slot === 3 && levels.includes(8) && levels.includes(6)));
+    for (const mode of ['calculator', 'verification']) {
+      const row = {screen:'append', outline, portrait:{}, code:'1', nameVerified:true, values:Array(5).fill(null)};
+      suggestReading(row, emptyLearning(), false, crop, mode);
+      assert.deepEqual(row.readLevels, [9, 9, 9, ...expected]);
+      assert.deepEqual(row.levelCandidates, Array(5).fill(null));
+    }
+  }
+});
+
+test('independent eights and nines survive vertical offsets and a broken upper loop stays under review', () => {
+  const draw = rows => rows.flatMap(row => Array.from(row, pixel => Number(pixel === '#')));
+  const eight = draw([
+    '...........', '...#####...', '..##...##..', '..##...##..', '..##...##..', '...#####...',
+    '..##...##..', '..##...##..', '..##...##..', '..##...##..', '...#####...', '...........', '...........',
+  ]);
+  const nine = draw([
+    '...........', '....####...', '...######..', '..##..###..', '..##...##..', '...##.###..',
+    '...######..', '.......##..', '......##...', '...#####...', '...####....', '...........', '...........',
+  ]);
+  const brokenEight = eight.slice();
+  brokenEight[4 * 11 + 7] = brokenEight[4 * 11 + 8] = 0;
+  const examples = [...appendDigitTemplates, ...appendAngularTemplates];
+  const anchor = examples.find(example => example.level === 9).pixels;
+  const bothLoops = goldLoops(true, true), upperLoop = goldLoops(true, false), lowerLoop = goldLoops(false, true);
+  for (const baseline of [90, 91, 92]) {
+    const intact = appendRowFromMasks([anchor, anchor, anchor, eight, nine], {baseline});
+    const broken = appendRowFromMasks([anchor, anchor, anchor, brokenEight, nine], {baseline});
+    assert.deepEqual(suggestOutlinedRow(intact, 'append', examples, {
+      crop: x => x > 100 ? upperLoop : bothLoops,
+      uncertain: () => assert.fail('The intact digits are distinct'),
+    }), [9, 9, 9, 8, 9]);
+    const review = [];
+    assert.deepEqual(suggestOutlinedRow(broken, 'append', examples, {
+      crop: x => x > 100 ? upperLoop : lowerLoop,
+      uncertain: (slot, levels) => review.push([slot, levels]),
+    }), [9, 9, 9, null, 9]);
+    assert.deepEqual(review, [[3, [8, 6]]]);
+    for (const mode of ['calculator', 'verification']) {
+      const row = {screen:'append', outline:broken, portrait:{}, code:'1', nameVerified:true, values:Array(5).fill(null)};
+      suggestReading(row, emptyLearning(), false, x => x > 100 ? upperLoop : lowerLoop, mode);
+      assert.deepEqual(row.readLevels, [9, 9, 9, null, 9]);
+      assert.deepEqual(row.levelCandidates[3], [8, 6]);
+    }
+  }
 });
 
 test('verification rechecks only the ambiguous normal digit and offers both levels', () => {
