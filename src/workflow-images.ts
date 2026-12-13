@@ -5,7 +5,8 @@ import { featureDistances, isId, MAX_REFS, validateLibrary, type Feature, type R
 import { alignedPortraitRegions, atlasPortraitRegion, FACE_VARIANT_PREFIX, emptyServantReferences, exchangePortraitRegions, portraitRegion, suggestServant, validateServantReferences, type PortraitFeatures } from './servant-references.js';
 import { addOutlineExamples, emptyOutlinePack, hasNormalNineTail, outlinedPixels, recheckNormalMiddleNine, suggestOutlinedRow, trainOutlinedRow, validateOutlinePack, type AppendDigitTrace, type Outline, type OutlinePack } from './outlined-numbers.js';
 import { emptyTemplates, extractCountGlyphs, MAX_COUNT_TEMPLATES, mergeTemplates, recognizeCount, templateCoverage, trainCount, validateTemplates, type Glyph, type TemplatePack } from './count-core.js';
-import { numberGlyphAlternatives } from './item-number.js';
+import { itemCountTemplates } from './item-count-templates.js';
+import { numberGlyphAlternatives, type NumberSegmentation } from './item-number.js';
 import { materialIconFeatures, type MaterialIconFeatures } from './atlas-material-icons.js';
 import { slotCount, type SkillMode } from './workflow-data.js';
 import type { SkillLevel } from './skill-core.js';
@@ -34,6 +35,7 @@ export type Reading = {
   countCandidate?: number;
   recoveredCount?: boolean;
   countDisagrees?: boolean;
+  stockTrace?: StockCountTrace;
   iconPreview?: string;
   numberPreview?: string;
   namePreview?: string;
@@ -55,6 +57,11 @@ export type Reading = {
   portraitPreview?: string;
   levelPreview?: string;
 });
+type StockCountTrace = {
+  crops: {stage: string; source: Rect; width: number; height: number; segmentation: NumberSegmentation[]}[];
+  passes: {stage: string; glyphs: Omit<Glyph, 'pixels'>[]; result: ReturnType<typeof recognizeCount>}[];
+  rejected: string[];
+};
 export type Capture = {
   file: File;
   sha: string;
@@ -242,56 +249,12 @@ function itemCandidate(query: Feature, references: Reference[]) {
   const [top, next] = [...scores].sort((a, b) => a[1] - b[1]);
   return top && top[1] <= .13 && (!next || next[1] - top[1] >= .035) ? top[0] : '';
 }
-let countFontExamples: TemplatePack | undefined;
-let wideCountFontExamples: TemplatePack | undefined;
+let standardCountTemplates: TemplatePack | undefined;
+let wideCountTemplates: TemplatePack | undefined;
 function genericCountTemplates(wide = false): TemplatePack {
-  const cached = wide ? wideCountFontExamples : countFontExamples;
-  if (cached) return cached;
-  const base = wide ? genericCountTemplates() : emptyTemplates();
-  const ctx = glyphCanvas(229, 30);
-  const templates: TemplatePack['templates'] = [];
-  const paint = () => {
-    ctx.fillStyle = '#000';
-    ctx.fillRect(0, 0, 229, 30);
-    ctx.fillStyle = '#fff';
-  };
-  const collect = (label: string) => {
-    try {
-      templates.push(...trainCount(extractCountGlyphs(ctx.getImageData(0, 0, 229, 30).data), label, '0'.repeat(64)));
-    } catch { /* Font rasterization can produce a glyph that the segmenter rejects. */ }
-  };
-  const fonts = wide ? ['24px Georgia', '26px Georgia', 'bold 25px Georgia', '25px Verdana', 'bold 25px Verdana'] :
-    ['24px Arial', '25px Arial', '26px Arial', 'bold 25px Arial', '25px sans-serif'];
-  for (const font of fonts) {
-    ctx.font = font;
-    for (const label of ['0', '1', '2', '3', '4', '5', '6', '7', '8', '9', '1,234']) {
-      paint();
-      ctx.fillText(label, 12, 22);
-      collect(label);
-    }
-  }
-  if (wide) {
-    wideCountFontExamples = mergeTemplates(base, templates);
-    return wideCountFontExamples;
-  }
-  // Include a footless one, found in many fonts used by game interfaces.
-  for (const weight of [2.2, 2.8, 3.4]) {
-    paint();
-    ctx.strokeStyle = '#fff';
-    ctx.lineWidth = weight;
-    ctx.lineCap = 'round';
-    ctx.lineJoin = 'round';
-    ctx.beginPath();
-    ctx.moveTo(12, 11);
-    ctx.lineTo(18, 6);
-    ctx.lineTo(18, 22);
-    ctx.stroke();
-    collect('1');
-  }
-  countFontExamples = mergeTemplates(base, templates);
-  return countFontExamples;
+  if (wide) return wideCountTemplates ??= itemCountTemplates(true);
+  return standardCountTemplates ??= itemCountTemplates();
 }
-
 function fillMissingCountTemplates(pack: TemplatePack, wide = false) {
   if (!templateCoverage(pack).length) return pack;
   const fallback = genericCountTemplates(wide);
@@ -433,13 +396,28 @@ function confirmedReference(row: Reading, feature: Feature, references: Referenc
   return '';
 }
 
-function suggestStockCount(row: Extract<Reading, {screen:'items'}>, options: Glyph[][], pack: TemplatePack) {
+function traceStockMask(trace: StockCountTrace | undefined, stage: string, source: Rect, width: number, height: number) {
+  if (!trace) return;
+  const segmentation: NumberSegmentation[] = [];
+  trace.crops.push({stage, source, width, height, segmentation});
+  return segmentation;
+}
+
+function traceStockPass(trace: StockCountTrace | undefined, stage: string, glyphs: Glyph[], result: ReturnType<typeof recognizeCount>) {
+  trace?.passes.push({stage, glyphs: glyphs.map(({x,y,width,height}) => ({x,y,width,height})), result});
+}
+
+function suggestStockCount(row: Extract<Reading, {screen:'items'}>, options: Glyph[][], pack: TemplatePack, stage: string) {
   if (!options.length) return true;
   const templates = fillMissingCountTemplates(pack);
   if (templateCoverage(templates).length) return;
-  const read = (pack: TemplatePack) => options.map(glyphs => ({glyphs, result: recognizeCount(glyphs, pack)}));
+  const read = (pack: TemplatePack, stage: string) => options.map(glyphs => {
+    const result = recognizeCount(glyphs, pack);
+    traceStockPass(row.stockTrace, stage, glyphs, result);
+    return {glyphs, result};
+  });
   const isReliable = ({result}: ReturnType<typeof read>[number]) => !result.warnings.length && result.candidate !== null;
-  const passes = read(templates);
+  const passes = read(templates, stage);
   const reliable = passes.filter(isReliable);
   const values = new Set(reliable.map(({result}) => result.candidate));
   row.count = null;
@@ -453,6 +431,7 @@ function suggestStockCount(row: Extract<Reading, {screen:'items'}>, options: Gly
     result.candidate! > value && String(result.candidate).endsWith(String(value))));
   if (values.size > 1 || possibleSuffix) {
     row.countDisagrees = true;
+    row.stockTrace?.rejected.push(possibleSuffix ? 'possible-missing-leading-digits' : 'reliable-candidates-disagree');
     return false;
   }
   if (values.size === 1) {
@@ -461,7 +440,7 @@ function suggestStockCount(row: Extract<Reading, {screen:'items'}>, options: Gly
     if (reliable.length >= 2) row.count = row.countCandidate;
   }
   if (row.count === null && templateCoverage(pack).length) {
-    const secondPass = read(fillMissingCountTemplates(pack, true)).filter(isReliable);
+    const secondPass = read(fillMissingCountTemplates(pack, true), `${stage}-wide`).filter(isReliable);
     const retry = secondPass[0];
     // Only use wide digit examples when two masks agree and support the original reading.
     if (retry && secondPass.length >= 2 &&
@@ -505,17 +484,22 @@ function sharedStockCandidate(original: Glyph[][], enlarged: Glyph[][], pack: Te
   if (resized.has(value)) return {value, glyphs};
 }
 
-function recoverStockCandidate(crops: Glyph[][][]) {
+function recoverStockCandidate(crops: Glyph[][][], trace?: StockCountTrace) {
   const templates = fillMissingCountTemplates(emptyTemplates());
   let best: {value: number; glyphs: Glyph[]; score: number} | undefined;
   let agreeingCrops = 0;
-  for (const options of crops) {
+  for (const [index, options] of crops.entries()) {
     let agrees = false;
     for (const glyphs of options) {
-      const {candidate, matches} = recognizeCount(glyphs, templates);
+      const result = recognizeCount(glyphs, templates);
+      const {candidate, matches} = result;
+      traceStockPass(trace, `recovery-${index + 1}`, glyphs, result);
       if (candidate === null || matches.some(match => match.shapeMismatch || match.score > .28 || match.gap < .008))
         continue;
-      if (best && candidate !== best.value) return;
+      if (best && candidate !== best.value) {
+        trace?.rejected.push('recovery-candidates-disagree');
+        return;
+      }
       agrees = true;
       const score = Math.max(...matches.map(match => match.score));
       if (!best || score < best.score) best = {value: candidate, glyphs, score};
@@ -700,10 +684,11 @@ export function suggestReading(row: Reading, pack: Learning, partialAtlas = fals
 
 function suggestStockReading(row: Extract<Reading, {screen: 'items'}>, templates: TemplatePack) {
   const original = row.numberOptions ?? [];
-  if (!suggestStockCount(row, original, templates) || row.count !== null || !row.enlargedNumberOptions?.length) return;
+  if (!suggestStockCount(row, original, templates, 'original') || row.count !== null || !row.enlargedNumberOptions?.length) return;
   const {countCandidate, glyphs} = row;
-  if (!suggestStockCount(row, row.enlargedNumberOptions, templates)) return;
+  if (!suggestStockCount(row, row.enlargedNumberOptions, templates, 'enlarged')) return;
   if (countCandidate !== undefined && countCandidate !== row.countCandidate) {
+    if (row.countCandidate !== undefined) row.stockTrace?.rejected.push('original-and-enlarged-candidates-disagree');
     row.count = null;
     row.countCandidate = countCandidate;
     row.glyphs = glyphs;
@@ -718,7 +703,7 @@ function suggestStockReading(row: Extract<Reading, {screen: 'items'}>, templates
 }
 
 export async function inspectScreenshot(file: File, sha: string, pack: Learning, requested?: Screen,
-  showLevelPreview = false, {recheckSkillDigits = false, recoverSkillDigits = false, traceAppend = false} = {}): Promise<Capture> {
+  showLevelPreview = false, {recheckSkillDigits = false, recoverSkillDigits = false, traceAppend = false, traceStock = false} = {}): Promise<Capture> {
   if (file.size > 40 * 1024 * 1024)
     throw new Error('画像の容量が40 MiBを超えています。');
   const bitmap = await createImageBitmap(file);
@@ -743,7 +728,7 @@ export async function inspectScreenshot(file: File, sha: string, pack: Learning,
       frame = detect(W);
     const {layout} = frame;
     const capture: Capture = {file, sha, preview, screen: layout?.screen ?? requested, rows: [], message: ''};
-    if (traceAppend) capture.imageSize = {width: bitmap.width, height: bitmap.height};
+    if (traceAppend || traceStock) capture.imageSize = {width: bitmap.width, height: bitmap.height};
     if (!layout) {
       capture.message = '画面の種類を選ぶと、読み直せます。';
       return capture;
@@ -763,6 +748,8 @@ export async function inspectScreenshot(file: File, sha: string, pack: Learning,
       if (screen === 'items') {
         const icon = crop(ctx.canvas, regions.icon);
         reading = {...entry, screen, values: [], icon: localImageFeature(icon)};
+        if (traceStock) reading.stockTrace = {crops: [], passes: [], rejected: []};
+        const stockTrace = reading.stockTrace;
         if (showLevelPreview) {
           reading.iconPreview = icon.toDataURL('image/jpeg', .8);
           reading.atlasIcon = materialIconFeatures(icon);
@@ -775,26 +762,33 @@ export async function inspectScreenshot(file: File, sha: string, pack: Learning,
         const numberCanvas = crop(bitmap, source, Math.max(1, Math.round(source.w)), Math.max(1, Math.round(source.h)));
         const number = numberCanvas.getContext('2d')!.getImageData(0, 0, numberCanvas.width, numberCanvas.height);
         reading.numberPreview = numberCanvas.toDataURL('image/png');
-        reading.numberOptions = numberGlyphAlternatives(number);
+        reading.numberOptions = numberGlyphAlternatives(number, traceStockMask(stockTrace, 'adaptive', source, number.width, number.height));
         if (source.h < 64) {
           const enlarged = crop(bitmap, source, Math.max(1, Math.round(source.w * 64 / source.h)), 64);
           reading.enlargedNumberOptions = numberGlyphAlternatives(enlarged.getContext('2d')!
-            .getImageData(0, 0, enlarged.width, enlarged.height));
+            .getImageData(0, 0, enlarged.width, enlarged.height), traceStockMask(stockTrace, 'enlarged', source, enlarged.width, enlarged.height));
         }
-        const fixed = crop(bitmap, original(digits), digits.w, digits.h).getContext('2d')!;
+        const fixedSource = original(digits);
+        const fixed = crop(bitmap, fixedSource, digits.w, digits.h).getContext('2d')!;
+        const fixedTrace = traceStockMask(stockTrace, 'fixed', fixedSource, digits.w, digits.h);
         try {
           reading.glyphs = extractCountGlyphs(fixed.getImageData(0, 0, digits.w, digits.h).data);
+          fixedTrace?.push({glyphCount: reading.glyphs.length});
           reading.numberOptions.unshift(reading.glyphs);
-        } catch { /* The adaptive crop still gets a chance to read the number. */ }
+        } catch (error) {
+          // The adaptive crop still gets a chance to read the number.
+          fixedTrace?.push({reason: error instanceof Error ? error.message : 'segmentation-failed'});
+        }
         reading.glyphs ??= reading.numberOptions[0];
         suggestReading(reading, pack);
         if (reading.count === null && reading.countCandidate === undefined && !reading.countDisagrees) {
           // A different scale can rejoin a digit split by thresholding in the original crop.
           const retries = [48, 80, 96].map(height => {
             const scaled = crop(bitmap, source, Math.max(1, Math.round(source.w * height / source.h)), height);
-            return numberGlyphAlternatives(scaled.getContext('2d')!.getImageData(0, 0, scaled.width, scaled.height));
+            return numberGlyphAlternatives(scaled.getContext('2d')!.getImageData(0, 0, scaled.width, scaled.height),
+              traceStockMask(stockTrace, `retry-${height}`, source, scaled.width, scaled.height));
           });
-          const recovered = recoverStockCandidate([reading.numberOptions, reading.enlargedNumberOptions ?? [], ...retries]);
+          const recovered = recoverStockCandidate([reading.numberOptions, reading.enlargedNumberOptions ?? [], ...retries], stockTrace);
           if (recovered) {
             // Keep the recovered value provisional until the user confirms it.
             reading.recoveredCount = true;

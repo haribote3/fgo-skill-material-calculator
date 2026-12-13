@@ -1258,6 +1258,16 @@ try:
         expect(item_card.locator('.audit-overview h3')).to_have_text('架空の素材',timeout=25000)
         expect(item_card.locator('.audit-value')).to_have_text('98個')
         expect(item_section.locator('[data-audit="candidate-status"]')).to_contain_text('名前 2/2件',timeout=25000)
+        assert verification.evaluate("""async data => {
+            const {inspectScreenshot,emptyLearning}=await import('./workflow-images.js?fixed-stock-templates');
+            const bytes=Uint8Array.from(atob(data),c=>c.charCodeAt(0));
+            const font=CanvasRenderingContext2D.prototype.fillText;
+            CanvasRenderingContext2D.prototype.fillText=()=>{throw new Error('Do not render stock templates using system fonts');};
+            try {
+                const capture=await inspectScreenshot(new File([bytes],'count.png'),'0'.repeat(64),emptyLearning(),'items');
+                return capture.rows[0].count;
+            } finally { CanvasRenderingContext2D.prototype.fillText=font; }
+        }""",widescreen)==98
         item_editor=audit_repair(verification,item_card)
         item_editor.get_by_label('画像に写っている所持数').fill('0')
         item_editor.get_by_role('button',name='戻る').click()
@@ -1276,6 +1286,18 @@ try:
         assert resumed_verification.evaluate('key => localStorage.getItem(key)',draft_key)==legacy_draft
         resumed_verification.close()
         item_section.get_by_text('この画像の検証設定',exact=True).click()
+        with verification.expect_download() as stock_diagnostics:
+            item_section.get_by_role('button',name='素材所持数の診断JSONを保存').click()
+        stock_diagnostic_bytes=stock_diagnostics.value.path().read_bytes()
+        stock_trace=json.loads(stock_diagnostic_bytes)
+        assert stock_trace['kind']=='fgo-item-count-diagnostics' and len(stock_trace['build'])==64
+        assert stock_trace['templateVersion']=='fixed-item-count-masks-1' and stock_trace['detectedScreen']=='items'
+        stock_card=stock_trace['cards'][0]
+        assert stock_card['row']>=1 and stock_card['column']>=1
+        assert '701' in [stock_card['materialId'],*stock_card['materialCandidates']]
+        assert stock_card['count']==98 and stock_card['crops'][0]['source']['w']>0
+        assert any(p['result']['display']=='98' for p in stock_card['passes'])
+        assert b'data:image' not in stock_diagnostic_bytes and b'verification-items.png' not in stock_diagnostic_bytes
         item_section.locator('[data-audit="show-read"]').check()
         expect(item_section.locator('.audit-readout').first).to_contain_text('素材名：架空の素材',timeout=25000)
         expect(item_section.locator('.audit-readout').first).to_contain_text('所持数：98')

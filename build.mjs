@@ -5,7 +5,8 @@ copyFileSync('data/atlas-face-catalog.json', 'dist/atlas-face-catalog.json');
 copyFileSync('LICENSE', 'dist/license.txt');
 writeFileSync('dist/.nojekyll','');
 const recognitionHash = createHash('sha256');
-for (const name of ['layout-core', 'app', 'verification', 'workflow-images', 'outlined-numbers', 'append-digit-templates']) {
+for (const name of ['layout-core', 'app', 'verification', 'workflow-images', 'outlined-numbers', 'append-digit-templates',
+  'count-core', 'item-number', 'item-count-templates']) {
   recognitionHash.update(readFileSync(`dist/${name}.js`));
 }
 writeFileSync('dist/build-info.js', `export const recognitionBuild = '${recognitionHash.digest('hex')}';\n`);

@@ -7,6 +7,7 @@ import { loadMaterialIcons, matchMaterialIcon } from './atlas-material-icons.js'
 import { atlasFaceCacheReady, atlasFaceGalleryInWorker } from './atlas-face-gallery.js';
 import { reviewInWorker, smallReading } from './review-work.js';
 import { loadAtlasClassIcons } from './servant-class.js';
+import { itemCountTemplateVersion } from './item-count-templates.js';
 import { AtlasData, servantDisplayName } from './workflow-data.js';
 import { emptyLearning, inspectScreenshot, type Capture } from './workflow-images.js';
 import { learnVerifiedCapture, readVerificationFaces } from './verification-learning.js';
@@ -405,9 +406,11 @@ function pictureCard(row: Capture['rows'][number], bounds: CardAnswer['bounds'],
     if (rejected.checked) return;
     const values = item ? [quantityInputValue(quantity.value)] : slots.map(slot => skillInputValue(slot.value));
     for (const [index, value] of values.entries()) {
-      const text = value == null ? '要確認' : item ? `${numberFormat.format(value)}個` : levelText(value as SkillLevel);
+      const provisional = item && !recorded && row.count === null && row.countCandidate === value &&
+        quantity.hasAttribute('data-suggested');
+      const text = value == null ? '要確認' : item ? `${numberFormat.format(value)}個${provisional ? '（候補）' : ''}` : levelText(value as SkillLevel);
       const badge = node('span', text, 'audit-value');
-      if (value == null) badge.dataset.uncertain = '';
+      if (value == null || provisional) badge.dataset.uncertain = '';
       if (!item) badge.setAttribute('aria-label', `スキル${index + 1} ${text}`);
       overviewValues.append(badge);
     }
@@ -572,7 +575,8 @@ function pictureCard(row: Capture['rows'][number], bounds: CardAnswer['bounds'],
     if (readout.hidden) return;
     if (row.screen === 'items') {
       const count = row.count ?? row.countCandidate;
-      readout.textContent = `読み取り結果　素材名：${suggestedId ? materialNames.get(suggestedId) ?? '名前を取得できませんでした' : '読めませんでした'}　所持数：${count == null ? '読めませんでした' : numberFormat.format(count)}`;
+      const reading = count == null ? '読めませんでした' : `${numberFormat.format(count)}${row.count === null ? '（候補）' : ''}`;
+      readout.textContent = `読み取り結果　素材名：${suggestedId ? materialNames.get(suggestedId) ?? '名前を取得できませんでした' : '読めませんでした'}　所持数：${reading}`;
     } else {
       const levels = observedLevels.map((level, i) => {
         const candidates = levelCandidates?.[i];
@@ -715,6 +719,31 @@ async function saveAppendDiagnostics({capture, forced}: Trial) {
   }
 }
 
+async function saveStockDiagnostics({capture, forced}: Trial) {
+  setBusy(true);
+  try {
+    const trace = await inspectScreenshot(capture.file, capture.sha, emptyLearning(), forced ?? undefined, false, {traceStock:true});
+    const observed = new Map(capture.rows.filter(row => row.screen === 'items').map(row => [row.key, row]));
+    downloadJson({
+      kind: 'fgo-item-count-diagnostics', schemaVersion: 1, build: recognitionBuild,
+      templateVersion: itemCountTemplateVersion, browser: navigator.userAgent,
+      sha: capture.sha, imageSize: trace.imageSize, requestedScreen: forced, detectedScreen: trace.screen,
+      cards: trace.rows.flatMap(row => {
+        if (row.screen !== 'items' || !row.stockTrace) return [];
+        const current = observed.get(row.key);
+        return [{row: row.row + 1, column: row.column + 1, normalizedBounds: row.bounds,
+          materialId: current?.code || current?.suggestedCode || null, materialCandidates: current?.materialCandidateIds ?? [],
+          count: row.count, countCandidate: row.countCandidate ?? null, disagrees: !!row.countDisagrees,
+          recoveredCandidate: !!row.recoveredCount, ...row.stockTrace}];
+      }),
+    }, 'fgo-item-count-diagnostics.json');
+  } catch (error) {
+    status(`診断を書き出せませんでした。 ${errorMessage(error)}`);
+  } finally {
+    setBusy(false);
+  }
+}
+
 function createImagePanel(sha: string, fileName: string) {
   const template = el<HTMLTemplateElement>('auditImageTemplate');
   const section = template.content.firstElementChild!.cloneNode(true) as HTMLElement;
@@ -733,6 +762,7 @@ function createImagePanel(sha: string, fileName: string) {
   const showRead = control<HTMLInputElement>('show-read');
   const retry = control<HTMLButtonElement>('retry');
   const diagnostics = control<HTMLButtonElement>('append-diagnostics');
+  const stockDiagnostics = control<HTMLButtonElement>('stock-diagnostics');
   const confirmButton = control<HTMLButtonElement>('confirm');
   const confirmRow = confirmButton.parentElement!;
   const cards = section.querySelector<HTMLElement>('.audit-cards')!;
@@ -752,6 +782,8 @@ function createImagePanel(sha: string, fileName: string) {
     const detected = trials.get(sha)?.capture.screen;
     diagnostics.hidden = detected !== 'append' && detected !== 'exchange';
     diagnostics.disabled = busy;
+    stockDiagnostics.hidden = detected !== 'items';
+    stockDiagnostics.disabled = busy;
     showRead.disabled = split.value === 'holdout';
     if (showRead.disabled) showRead.checked = false;
     confirmButton.disabled = busy;
@@ -786,6 +818,10 @@ function createImagePanel(sha: string, fileName: string) {
   diagnostics.onclick = () => {
     const trial = trials.get(sha);
     if (trial && !busy) void saveAppendDiagnostics(trial);
+  };
+  stockDiagnostics.onclick = () => {
+    const trial = trials.get(sha);
+    if (trial && !busy) void saveStockDiagnostics(trial);
   };
   cards.addEventListener('keydown', event => {
     const field = event.target;
