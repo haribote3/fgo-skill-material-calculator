@@ -1907,6 +1907,18 @@ try:
         atlas_directory_blocked=False
         quick_workflow=b.new_context(viewport={'width':375,'height':812},accept_downloads=True)
         quick_workflow.route('**/*',app_route)
+        quick_workflow.route(origin+'/dist/review-work.js',lambda route:route.fulfill(
+            content_type='text/javascript',body="""
+            import {reviewInWorker as review} from './review-work.js?fixture';
+            export * from './review-work.js?fixture';
+            export async function reviewInWorker(input) {
+                if (input.edits.length && window.holdReviewEdit) {
+                    window.holdReviewEdit=false;
+                    await new Promise(resolve=>{window.finishReviewEdit=resolve;});
+                }
+                return review(input);
+            }
+            """))
         quick_workflow.route(origin+'/dist/workflow-data.js',lambda route:route.fulfill(
             content_type='text/javascript',body="""
             import {saveWorkflow as write} from './workflow-data.js?fixture';
@@ -2018,7 +2030,12 @@ try:
         quick.locator('#reviewTable .table-row-button').first.click()
         editor=quick.locator('#rowEditor')
         editor.get_by_label('通常スキル 2',exact=True).select_option('6')
+        quick.evaluate('window.holdReviewEdit=true')
         editor.get_by_role('button',name='確定して再計算').click()
+        quick.wait_for_function('typeof window.finishReviewEdit === "function"')
+        expect(quick.locator('#reviewStatus')).to_contain_text('修正内容を反映しています')
+        expect(quick.locator('#results')).to_be_hidden()
+        quick.evaluate('window.finishReviewEdit()')
         expect(quick.locator('#resultData')).to_contain_text('必要QP 1,100')
         expect(quick.locator('#calculationStatus')).to_have_text('')
 

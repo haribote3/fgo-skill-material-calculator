@@ -1382,11 +1382,11 @@ async function runCalculation(fromReview = false) {
   if (savingReadings) await savingReadings.catch(() => {});
   if (!ready || calculating || intake)
     return;
-  if (materialScan) {
+  if (materialScan || reviewScheduled) {
     calculating = true;
     const status = fromReview ? 'reviewStatus' : 'calculationStatus';
-    setStatus(status, '素材名の照合を待っています…');
-    await materialScan.catch(() => {});
+    setStatus(status, reviewScheduled ? '修正内容を反映しています…' : '素材名の照合を待っています…');
+    await Promise.all([backgroundReview, materialScan?.catch(() => {})]);
     calculating = false;
     setStatus(status, '');
     if (view === 'review') renderReview();
