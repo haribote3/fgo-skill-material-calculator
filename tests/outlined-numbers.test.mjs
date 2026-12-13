@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import {appendDigitTemplates} from '../dist/append-digit-templates.js';
+import {appendAngularTemplates, appendDigitTemplates} from '../dist/append-digit-templates.js';
+import {emptyLearning, suggestReading} from '../dist/workflow-images.js';
 import {
   addOutlineExamples, emptyOutlinePack, hasNormalNineTail, recheckNormalMiddleNine, trainOutlinedRow, suggestOutlinedRow,
   validateOutlinePack, outlinedPixels, emptyOutlineCoins, suggestOutlinedCoins, validateOutlineCoins, addOutlinedCoins, trainOutlinedCoins,
@@ -149,25 +150,27 @@ test('append checks a resolved eight for a lower loop and withholds conflicting 
   assert.deepEqual(suggestOutlinedRow(source, layout, distantExamples, {...check, crop:() => twoLoops}), labels);
 });
 
+function appendRowFromMasks(digits, {right = 110, baseline = 91, anchored = 4, neighborOffset = 0} = {}) {
+  const width = 122, height = 134;
+  const outline = {width, height, white:new Uint8Array(width * height), gold:new Uint8Array(width * height)};
+  const mark = (plane, x, y) => { plane[Math.round(y) * width + Math.round(x)] = 1; };
+  for (const [slot, pixels] of digits.entries()) {
+    const x = right - (4 - slot) * 18.5;
+    const y = baseline + (slot < anchored ? neighborOffset : 0);
+    for (const [i, pixel] of pixels.entries()) {
+      if (pixel) mark(outline.gold, x - 5 + i % 11, y - 6 + Math.floor(i / 11));
+    }
+    if (slot > 0) for (let dy = -3; dy <= 3; dy++)
+      mark(outline.white, x - 9.25 - dy * .53, baseline + neighborOffset + dy);
+  }
+  return outline;
+}
+
 test('append checks a five one pixel lower even when the six is distant or absent', () => {
   const [five, six, nine] = [5, 6, 9].map(level => appendDigitTemplates.find(example => example.level === level));
   const eight = {level:8, pixels:[...Array(11).fill(0), ...five.pixels.slice(0, -11)]};
-  const width = 122, height = 134;
-  const row = (neighborOffset = 0) => {
-    const outline = {width, height, white:new Uint8Array(width * height), gold:new Uint8Array(width * height)};
-    const mark = (plane, x, y) => { plane[Math.round(y) * width + Math.round(x)] = 1; };
-    for (let slot = 0; slot < 5; slot++) {
-      const x = 110 - (4 - slot) * 18.5;
-      const y = 91 + (slot === 4 ? 0 : neighborOffset);
-      const {pixels} = slot === 4 ? eight : nine;
-      for (const [i, pixel] of pixels.entries()) {
-        if (pixel) mark(outline.gold, x - 5 + i % 11, y - 6 + Math.floor(i / 11));
-      }
-      if (slot > 0) for (let dy = -3; dy <= 3; dy++)
-        mark(outline.white, x - 9.25 - dy * .53, 91 + neighborOffset + dy);
-    }
-    return outline;
-  };
+  const row = (neighborOffset = 0) =>
+    appendRowFromMasks([nine.pixels, nine.pixels, nine.pixels, nine.pixels, eight.pixels], {neighborOffset});
   const openFive = goldLoops(false, false);
   for (const [i, pixel] of eight.pixels.entries()) {
     if (!pixel) continue;
@@ -181,11 +184,53 @@ test('append checks a five one pixel lower even when the six is distant or absen
     const uncertain = [];
     const check = {crop:() => openFive, uncertain:(slot, levels) => uncertain.push([slot, levels])};
     assert.deepEqual(suggestOutlinedRow(row(), 'append', examples), [9, 9, 9, 9, 8]);
-    assert.deepEqual(suggestOutlinedRow(row(), 'append', examples, check), [9, 9, 9, 9, null]);
+    assert.deepEqual(suggestOutlinedRow(row(), 'append', examples, check), [9, 9, 9, 9, 5]);
+    const interrupted = row();
+    interrupted.gold[88 * interrupted.width + 113] = 1;
+    assert.deepEqual(suggestOutlinedRow(interrupted, 'append', examples, check), [9, 9, 9, 9, null]);
     assert.deepEqual(uncertain, [[4, [8, 5]]]);
     assert.deepEqual(suggestOutlinedRow(row(), 'append', examples, {...check, crop:() => goldLoops(true, true)}),
       [9, 9, 9, 9, 8]);
   }
+});
+
+test('Edge diagnostic masks recover both displaced fives in calculator and verification', () => {
+  const reportedMasks = [
+    [0, 248, 252, 12, 12, 124, 252, 384, 384, 390, 206, 252, 0],
+    [0, 248, 248, 12, 12, 252, 508, 384, 384, 390, 460, 252, 0],
+  ].map(rows => rows.flatMap(row => Array.from({length:11}, (_, x) => row >> x & 1)));
+  // The diagnostic provides two masks, zero loops, and the slot locations.
+  // Recreate the other slots and separators, with zeros outside the reported masks.
+  const nine = appendDigitTemplates.find(example => example.level === 9).pixels;
+  const outline = appendRowFromMasks([nine, nine, nine, ...reportedMasks], {right:109, baseline:90});
+  const examples = [...appendDigitTemplates, ...appendAngularTemplates];
+  const noLoops = goldLoops(false, false);
+  const want = [9, 9, 9, 5, 5];
+  assert.deepEqual(suggestOutlinedRow(outline, 'append', examples), [9, 9, 9, 8, 8]);
+  assert.deepEqual(suggestOutlinedRow(outline, 'append', examples, {
+    crop:() => noLoops,
+    uncertain:() => assert.fail('Both displaced fives have shape evidence'),
+  }), want);
+
+  // A gold dash in the first slot makes the exchange pass fill more slots.
+  const goldDash = Array.from({length:143}, (_, i) => Number(i >= 67 && i <= 73));
+  const exchangePreferred = appendRowFromMasks([goldDash, nine, nine, ...reportedMasks], {right:109, baseline:90});
+  const pack = emptyLearning();
+  for (const mode of ['calculator', 'verification']) {
+    for (const [mask, layout, levels] of [[outline, 'append', want], [exchangePreferred, 'exchange', [0, ...want.slice(1)]]]) {
+      const row = {screen:'append', outline:mask, portrait:{}, code:'1', nameVerified:true, values:Array(5).fill(null)};
+      suggestReading(row, pack, false, () => noLoops, mode);
+      assert.equal(row.outlineScreen, layout);
+      assert.deepEqual(row.readLevels, levels);
+      assert.deepEqual(row.levelCandidates, Array(5).fill(null));
+      suggestReading(row, pack);
+      assert.deepEqual(row.readLevels, levels, 'Review without source pixels preserves the corrected digits');
+    }
+  }
+  pack.append.examples = examples.filter(example => example.level !== 5);
+  const learned = {screen:'append', outline, portrait:{}, code:'1', nameVerified:true, values:Array(5).fill(null)};
+  suggestReading(learned, pack, false, () => noLoops, 'calculator');
+  assert.deepEqual(learned.readLevels, want, 'A local template bank without fives uses the built-in five for the second pass');
 });
 
 test('verification rechecks only the ambiguous normal digit and offers both levels', () => {

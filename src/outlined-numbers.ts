@@ -32,6 +32,7 @@ export type SkillDigitCheck = {
   guardSmallDigits?: boolean;
   locate?: (positions: readonly number[], y: number) => void;
   traceAppend?: (slots: AppendDigitTrace[]) => void;
+  confirmAppendDigit?: (slot: number) => void;
 };
 const closeNormalLevels: Partial<Record<SkillLevel, readonly SkillLevel[]>> = {5: [6], 6: [5, 8], 8: [6, 9], 9: [8]};
 const normalRecheckOffsets = [[0, 0], [-.75, 0], [.75, 0], [0, -.75], [0, .75]] as const;
@@ -305,6 +306,18 @@ function skillDigitLoops({data, width, height}: ImageData, contrast: number, whi
 }
 
 const measureSkillDigit = (glyph: ImageData) => [32, 47, 60].map(contrast => skillDigitLoops(glyph, contrast));
+
+function hasAppendFiveStrokes({width, pixels}: Strip) {
+  const ink = (row: number, from: number, to: number) =>
+    pixels.slice(row * width + from, row * width + to).reduce((sum, pixel) => sum + pixel, 0);
+  // A five has a top bar, a left stem above the middle bar, and a right
+  // stroke below it. A missing loop by itself is common on faint eights.
+  return [0, 1].some(row => ink(row, 2, 9) >= 5) &&
+    [2, 3].every(row => ink(row, 1, 5) >= 2 && ink(row, 6, 10) === 0) &&
+    [4, 5].some(row => ink(row, 2, 9) >= 5) &&
+    [6, 7].every(row => ink(row, 1, 5) === 0 && ink(row, 6, 10) >= 2) &&
+    [9, 10, 11].some(row => ink(row, 2, 9) >= 5);
+}
 
 function hasOnlyLowerSkillLoop(holes: ReturnType<typeof skillDigitLoops>) {
   return holes.length === 1 && holes[0].y >= .59 && holes[0].area >= 25;
@@ -602,13 +615,14 @@ export function suggestOutlinedRow(source: Outline, layout: SkillLayout, example
   }
   if (!check) return read;
   const contenders = [...goldLevels];
-  for (const level of [6, 8, 9] as const) {
-    if (byLevel.has(level)) continue;
+  const addFallback = (level: SkillLevel) => {
+    if (byLevel.has(level)) return;
     const fallback = check.fallbackExamples?.filter(example => example.level === level);
-    if (!fallback?.length) continue;
+    if (!fallback?.length) return;
     byLevel.set(level, fallback.map(example => packPixels(example.pixels)));
     contenders.push(level);
-  }
+  };
+  for (const level of [6, 8, 9] as const) addFallback(level);
   for (const [slot, level] of read.entries()) {
     const {positions, y, levels, distances} = best!;
     const x = positions[slot];
@@ -660,7 +674,8 @@ export function suggestOutlinedRow(source: Outline, layout: SkillLayout, example
       check.uncertain(slot, candidates);
     }
   }
-  if (layout === 'append') {
+  if (layout === 'append' && read.includes(8)) {
+    addFallback(5);
     const {positions, y} = best!;
     for (const [slot, level] of read.entries()) {
       if (level !== 8) continue;
@@ -674,19 +689,23 @@ export function suggestOutlinedRow(source: Outline, layout: SkillLayout, example
       });
       // Whole-row alignment can put the top bar of a five too low in its mask.
       // Check the vertical match independently of the distance to six.
-      const shiftedFive = !closeFive && byLevel.has(5) && [-2, -1, 1, 2].some(dy => {
-        const shiftedY = y + dy;
-        const five = rankedDistance(5, x, shiftedY);
-        return five <= .47 && contenders.every(other => other === 5 || rankedDistance(other, x, shiftedY) >= five + .06);
-      });
-      const checkFive = closeFive || shiftedFive;
+      const shiftedFives = !closeFive && byLevel.has(5) ? [-2, -1, 1, 2].map(dy => y + dy).filter(yy => {
+        const five = rankedDistance(5, x, yy);
+        return five <= .47 && contenders.every(other => other === 5 || rankedDistance(other, x, yy) >= five + .06);
+      }) : [];
+      const checkFive = closeFive || shiftedFives.length > 0;
       const checkSix = margin <= .20;
       if (!checkFive && !checkSix) continue;
 
       const crops = [0, -.75, .75].map(dx => measureSkillDigit(check.crop(x + dx, y)));
       if (checkFive && crops.every(measurements => measurements.every(holes => !holes.length))) {
-        read[slot] = null;
-        check.uncertain(slot, [8, 5]);
+        if (shiftedFives.some(yy => rankedDistance(5, x, yy) <= .36 && hasAppendFiveStrokes(strip(outline, x, yy, 5)))) {
+          read[slot] = 5;
+          check.confirmAppendDigit?.(slot);
+        } else {
+          read[slot] = null;
+          check.uncertain(slot, [8, 5]);
+        }
         continue;
       }
       if (!checkSix) continue;
@@ -702,7 +721,10 @@ export function suggestOutlinedRow(source: Outline, layout: SkillLayout, example
         contenders.every(other => other === 6 || other === 8 || rankedDistance(other, x, y) >= sixDistance) &&
         [-.75, .75].every(dy => measureSkillDigit(check.crop(x, y + dy))
           .every(holes => hasOnlyLowerSkillLoop(holes.map(hole => ({...hole, y: hole.y + dy / 13}))))));
-      if (stableLowerLoop || faintSix) read[slot] = 6;
+      if (stableLowerLoop || faintSix) {
+        read[slot] = 6;
+        check.confirmAppendDigit?.(slot);
+      }
       else if (lowerLoopVotes >= 2 || possibleClosedSix) {
         read[slot] = null;
         check.uncertain(slot, [8, 6]);

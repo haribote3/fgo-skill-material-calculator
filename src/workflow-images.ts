@@ -567,16 +567,21 @@ export function suggestReading(row: Reading, pack: Learning, partialAtlas = fals
     const recheckSkillDigits = digitMode === 'verification';
     const observed = (entry: {value: SkillLevel | null; candidates: SkillLevel[] | null}) =>
       entry.value !== null || entry.candidates !== null;
-    type DigitReading = {value: SkillLevel | null; candidates: SkillLevel[] | null; position?: {x: number; y: number}};
+    type DigitReading = {
+      value: SkillLevel | null; candidates: SkillLevel[] | null; position?: {x: number; y: number};
+      confirmedAppendDigit?: boolean;
+    };
     const read = (screen: SkillScreen, recheck = recheckSkillDigits): DigitReading[] => {
       const recognize = (templates: OutlinePack['examples']) => {
         const candidates = Array<SkillLevel[] | null>(slotCount[mode]).fill(null);
+        const confirmedAppendDigits = new Set<number>();
         let positions: {x: number; y: number}[] | undefined;
         const levels = suggestOutlinedRow(outline, screen, templates, digitCrop && {
           crop: digitCrop, uncertain: (slot, values) => { candidates[slot] = values; },
           fallbackExamples: fallbackSkillTemplates(screen),
           recheck,
           resolveCloseSix: digitMode === 'calculator',
+          confirmAppendDigit: slot => { confirmedAppendDigits.add(slot); },
           guardSmallDigits,
           traceAppend: row.appendTrace ? slots => {
             row.appendTrace?.passes.push({layout: screen, templateCount: templates.length, slots});
@@ -584,7 +589,10 @@ export function suggestReading(row: Reading, pack: Learning, partialAtlas = fals
           locate: screen === 'normal' && digitMode && !recheck
             ? (xs, y) => { positions = xs.map(x => ({x, y})); } : undefined,
         });
-        return levels.map((value, i) => ({value, candidates: candidates[i], position: positions?.[i]}));
+        return levels.map((value, i) => ({
+          value, candidates: candidates[i], position: positions?.[i],
+          confirmedAppendDigit: confirmedAppendDigits.has(i),
+        }));
       };
       const levels = recognize(learned);
       const confusable = (level: SkillLevel | null) => level === 5 || level === 6 || level === 8 || level === 9;
@@ -612,7 +620,9 @@ export function suggestReading(row: Reading, pack: Learning, partialAtlas = fals
       (!primary.every(observed) || primary.some(sixOrFiveWithEight)) ? read('exchange') : [];
     const preferExchange = alternate.filter(observed).length > primary.filter(observed).length;
     row.outlineScreen = preferExchange ? 'exchange' : row.screen;
-    const detected = preferExchange ? alternate : primary;
+    // The alternate layout may fill more slots. Keep a digit whose original
+    // crop already supplied independent shape evidence.
+    const detected = preferExchange ? alternate.map((entry, i) => primary[i].confirmedAppendDigit ? primary[i] : entry) : primary;
     if (!preferExchange && alternate.length &&
         primary.filter(({value}, i) => value !== null && value > 0 && value === alternate[i].value).length >= 2 &&
         primary.every(({value}, i) => value === null || value === alternate[i].value)) {
