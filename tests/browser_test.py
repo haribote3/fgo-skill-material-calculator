@@ -1572,6 +1572,10 @@ try:
         expect(isolated.locator('#goalServant option')).to_have_text(['剣 検証サーヴァント','弓 テスト137'])
         isolated.locator('#goalServant').select_option('137')
         expect(isolated.get_by_label('通常スキル 3 現在')).to_have_value('10')
+        isolated.get_by_label('通常スキル 3 目標').select_option('9')
+        expect(isolated.locator('#saveStatus')).to_have_text('自動保存済み')
+        assert isolated.evaluate("""async () => (await (await import('./workflow-data.js')).readWorkflow())
+          .plan.individuals.find(person=>person.collectionNo==='137').normal""")==[None,None,None]
         isolated.locator('#calculate').click()
         expect(isolated.locator('#resultData li').filter(has_text='テスト137')).to_have_text('弓 テスト137 · 0 QP')
         expect(isolated.locator('#calculationStatus')).to_contain_text('まだ育成計画に保存されていません')
@@ -1915,6 +1919,11 @@ try:
                     Object.assign(capture.rows[0],{code:calculator?'268':'',suggestedCode:undefined,
                         exactReference:calculator,candidateIds:['268','140'],
                         values:[4,null,9],readLevels:[4,null,9],levelCandidates:[null,[6,8],null]});
+                    if (calculator) {
+                        const row=capture.rows[0];
+                        capture.rows.push({...row,key:row.key+':second',column:row.column+1,
+                            values:[4,4,9],readLevels:[4,4,9],levelCandidates:[]});
+                    }
                 }
                 if (file.name==='unread-levels.png') {
                     capture.rows.length=1;
@@ -1933,6 +1942,15 @@ try:
                 if (file.name==='saved-stock.png') {
                     capture.rows.length=1;
                     Object.assign(capture.rows[0],{code:'701',count:2});
+                }
+                if (file.name==='provisional-levels.png') {
+                    capture.rows.length=1;
+                    Object.assign(capture.rows[0],{code:'',suggestedCode:'268',portrait:undefined,
+                        values:[6,4,9],readLevels:[6,4,9],levelCandidates:[]});
+                }
+                if (file.name==='provisional-stock.png') {
+                    capture.rows.length=1;
+                    Object.assign(capture.rows[0],{code:'',suggestedCode:'701',count:0,icon:undefined});
                 }
                 return capture;
             }
@@ -1963,6 +1981,10 @@ try:
         expect(quick.locator('#calculationStatus')).to_contain_text('計算できた枠は 2 / 3 枠です')
         expect(quick.locator('#calculationStatus')).to_contain_text('確認待ちの通常スキル1枠は集計外です')
         expect(quick.locator('#resultData')).to_contain_text('必要QP 700')
+        expect(quick.get_by_role('button',name='表示した読取値を育成計画に保存')).to_have_count(0)
+        expect(quick.locator('#saveStatus')).to_have_text('自動保存済み',use_inner_text=False)
+        assert quick.evaluate("""async () => (await (await import('./workflow-data.js')).readWorkflow())
+          .plan.individuals.find(person=>person.collectionNo==='268').normal""")==[4,None,9]
         quick.locator('#reviewCalculation').click()
         expect(quick.locator('#reviewOnlyPending')).to_be_checked()
         quick.locator('#reviewTabs button[data-kind="normal"]').click()
@@ -2085,6 +2107,76 @@ try:
         saved_totals(14,2,12)
         routes[servant_path]=previous_catalog
         print('PASS saved level and stock differences, duplicate and reversed imports, deliberate edits and restore')
+
+        quick.goto(origin+'/dist/index.html')
+        quick.locator('#settings').click()
+        quick.once('dialog',lambda dialog:dialog.accept())
+        partial_plan={**empty,'individuals':[{**unread_plan['individuals'][0],'normal':[8,None,9]}]}
+        quick.locator('#backupIn').set_input_files(json_input(partial_plan))
+        expect(quick.locator('#settingsStatus')).to_contain_text('計画を読み込みました')
+        expect(quick.locator('#saveStatus')).to_have_text('自動保存済み')
+        quick.keyboard.press('Escape')
+        quick.locator('#screenshots').set_input_files(saved_photo('provisional-levels.png',b'mixed'))
+        expect(quick.locator('#intakeSummary')).to_have_text('読み取り完了 1枚')
+        quick.locator('a[data-view="goals"]').click()
+        expect(quick.get_by_label('通常スキル 2 現在')).to_have_value('4')
+        quick.get_by_label('通常スキル 1 現在').select_option('')
+        quick.locator('a[data-view="review"]').click()
+        quick.locator('a[data-view="goals"]').click()
+        expect(quick.get_by_label('通常スキル 1 現在')).to_have_value('')
+        expect(quick.get_by_label('通常スキル 2 現在')).to_have_value('4')
+        quick.locator('#calculate').click()
+        expect(quick.locator('#resultData')).to_contain_text('必要QP 1,600')
+        expect(quick.locator('#calculationStatus')).to_contain_text('未読・未入力の1枠')
+        quick.locator('a[data-view="import"]').click()
+        quick.locator('#screenshots').set_input_files([
+            saved_photo('provisional-levels.png',b'mixed again'),
+            {'name':'provisional-stock.png','mimeType':'image/png','buffer':base64.b64decode(widescreen)},
+        ])
+        expect(quick.locator('#intakeSummary')).to_have_text('読み取り完了 3枚')
+        quick.locator('a[data-view="goals"]').click()
+        expect(quick.get_by_label('通常スキル 1 現在')).to_have_value('')
+        expect(quick.get_by_label('通常スキル 2 現在')).to_have_value('4')
+        print('PASS clearing one current-level slot preserves other unsaved levels and calculation')
+
+        quick.locator('#calculate').click()
+        expect(quick.locator('#resultData')).to_contain_text('必要QP 1,600')
+        saved_totals(16,0,16)
+        expect(quick.locator('#saveStatus')).to_have_text('自動保存済み',use_inner_text=False)
+        def stored_readings():
+            return quick.evaluate("""async () => (await (await import('./workflow-data.js')).readWorkflow()).plan""")
+        assert stored_readings()['individuals'][0]['normal']==[None,None,9]
+        assert stored_readings()['stock'].get('701') is None
+        save_readings=quick.locator('#resultReadingSave')
+        save_readings.get_by_text('保存する読取値（スキル1枠・素材1種類）').click()
+        expect(save_readings).to_contain_text('通常スキル 2　Lv.4')
+        expect(save_readings).to_contain_text('架空の素材　0個')
+        expect(save_readings).not_to_contain_text('通常スキル 1')
+        assert quick.evaluate('document.documentElement.scrollWidth===innerWidth')
+        save_readings.get_by_role('button',name='表示した読取値を育成計画に保存').click()
+        expect(save_readings).to_contain_text('スキル1枠・素材1種類を育成計画に保存しました')
+        expect(quick.locator('#calculationStatus')).not_to_contain_text('まだ育成計画に保存されていません')
+        assert stored_readings()['individuals'][0]['normal']==[None,4,9]
+        assert stored_readings()['stock']['701']==0
+
+        quick.goto(origin+'/dist/index.html#goals')
+        quick.reload()
+        expect(quick.locator('#captures article')).to_have_count(0)
+        expect(quick.get_by_label('通常スキル 1 現在')).to_have_value('')
+        expect(quick.get_by_label('通常スキル 2 現在')).to_have_value('4')
+        expect(quick.get_by_label('通常スキル 2 目標')).to_have_value('10')
+        quick.locator('#calculate').click()
+        expect(quick.locator('#resultData')).to_contain_text('必要QP 1,600')
+        saved_totals(16,0,16)
+        expect(quick.locator('#calculationStatus')).to_contain_text('未読・未入力の1枠')
+        expect(quick.locator('#resultReadingSave')).to_be_empty()
+        quick.locator('a[data-view="import"]').click()
+        quick.locator('#screenshots').set_input_files(saved_photo('provisional-levels.png',b'after reload'))
+        expect(quick.locator('#intakeSummary')).to_have_text('読み取り完了 1枚')
+        quick.locator('a[data-view="goals"]').click()
+        expect(quick.get_by_label('通常スキル 1 現在')).to_have_value('')
+        expect(quick.get_by_label('通常スキル 2 現在')).to_have_value('4')
+        print('PASS explicit reading save persists only used values and reproduces costs and shortage without screenshots')
 
         quick.goto(origin+'/dist/verification.html')
         quick.locator('#auditScreenshots').set_input_files({**synthetic,'name':'check-candidates.png'})

@@ -246,6 +246,7 @@ export async function readWorkflow(): Promise<{
   plan: Plan;
   learning: unknown;
   scope?: SkillScope;
+  clearedSlots?: string[];
 }> {
   const db = await openPlannerDb();
   try {
@@ -255,6 +256,7 @@ export async function readWorkflow(): Promise<{
         plan: unknown;
         learning: unknown;
         scope?: SkillScope;
+        clearedSlots?: unknown;
       } | undefined;
       legacy: {
         plan: unknown;
@@ -266,6 +268,8 @@ export async function readWorkflow(): Promise<{
     });
     if (entry)
       return { plan: workflowPlan(entry.plan), learning: entry.learning,
+        clearedSlots: Array.isArray(entry.clearedSlots) ? entry.clearedSlots.filter((key): key is string =>
+          typeof key === 'string' && /^\d+:(?:normal:[1-3]|append:[1-5])$/.test(key)) : undefined,
         scope: entry.scope === 'normal' || entry.scope === 'append' || entry.scope === 'both' ? entry.scope : undefined };
     return { plan: legacy ? workflowPlan(legacy.plan) : emptyPlan(), learning: undefined };
   }
@@ -273,7 +277,8 @@ export async function readWorkflow(): Promise<{
     db.close();
   }
 }
-export async function saveWorkflow(plan: Plan, learning: unknown, resetVerifiedLearning?: (previous: unknown) => unknown, scope?: SkillScope) {
+export async function saveWorkflow(plan: Plan, learning: unknown, resetVerifiedLearning?: (previous: unknown) => unknown,
+  scope?: SkillScope, clearedSlots?: string[]) {
   const db = await openPlannerDb();
   try {
     const tx = db.transaction(PLANNER_STORE, 'readwrite');
@@ -281,7 +286,7 @@ export async function saveWorkflow(plan: Plan, learning: unknown, resetVerifiedL
       tx.oncomplete = () => resolve();
       tx.onabort = () => reject(tx.error);
       const store = tx.objectStore(PLANNER_STORE);
-      store.put({ plan, learning, scope }, WORKFLOW_ENTRY);
+      store.put({ plan, learning, scope, clearedSlots }, WORKFLOW_ENTRY);
       if (resetVerifiedLearning) {
         const read = store.get(VERIFIED_LEARNING_ENTRY);
         read.onsuccess = () => {

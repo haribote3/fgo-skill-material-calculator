@@ -614,6 +614,16 @@ input:not([type=file],[type=checkbox]), select {
 .result-details summary:focus-visible {
   outline-offset: -3px;
 }
+.reading-save:empty {
+  display: none;
+}
+.reading-save-content {
+  padding: 0 1rem 1rem;
+}
+.reading-save-content ul {
+  margin-top: 0;
+  padding-inline-start: 1.25rem;
+}
 .servant-breakdown {
   list-style: none;
   margin: 0;

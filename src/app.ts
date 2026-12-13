@@ -69,6 +69,8 @@ let retryingCapture: Capture | undefined;
 const excluded = new Set<string>();
 const removedServants = new Set<string>();
 const stockOverrides = new Set<string>();
+const clearedSkillSlots = new Set<string>();
+const skillSlotKey = (code: string, mode: SkillMode, index: number) => `${code}:${mode}:${index + 1}`;
 let appliedRows = new WeakSet<Reading>();
 let scopeChoice: SkillScope | 'auto' = 'auto', savedScope: SkillScope | undefined, resultScope: SkillScope = 'normal';
 let shortageOnly = false, resultSort: 'material' | 'shortage' = 'material';
@@ -82,6 +84,11 @@ let atlasFaceMessage = '', atlasFaceRetryNeeded = false;
 const atlasFacePreference = 'fgo-preload-atlas-faces';
 const pendingEdits = new Map<string, Reading>();
 let learning = emptyLearning(), plan: Plan = emptyPlan(), result: Result | null = null;
+type ReadSkill = {code: string; mode: SkillMode; slot: number; value: number};
+type ReadStock = {id: string; name: string; owned: number};
+let resultReadings: {skills: ReadSkill[]; stock: ReadStock[]; needsReview: boolean} | undefined;
+let readingSaveStatus = '', savingReadings = false, readingSaveError = false;
+let calculationSummary = {notices: [] as string[], error: false};
 let verifiedLearning = emptyLearning();
 const recognitionLearning = () => mergeLearning(verifiedLearning, learning);
 async function refreshVerifiedLearning() {
@@ -140,13 +147,15 @@ function syncScope() {
 }
 function save(clearVerifiedLearning = false) {
   const snapshot = structuredClone(plan), references = learning, scope = savedScope;
+  const clearedSlots = [...clearedSkillSlots];
   const resetVerified = clearVerifiedLearning ? (previous: unknown) => keepFaceLearning(loadLearning(previous)) : undefined;
   setStatus('saveStatus', '保存中…');
-  saving = saving.catch(() => { }).then(() => saveWorkflow(snapshot, references, resetVerified, scope));
+  saving = saving.catch(() => { }).then(() => saveWorkflow(snapshot, references, resetVerified, scope, clearedSlots));
   const current = saving;
   current.then(() => { if (current === saving)
     setStatus('saveStatus', '自動保存済み'); }, () => { if (current === saving)
     setStatus('saveStatus', '自動保存できませんでした。設定から計画を保存できます。', true); });
+  return current;
 }
 function queueReviewEdit(row: Reading) {
   pendingEdits.set(row.key, smallReading(row));
@@ -1153,6 +1162,9 @@ function showEditor(batch: Reading[], onSaved?: () => void, initial = batch[0], 
           active.correctedLevels = values.map((value, i) => value !== null &&
             (!!previousCorrections?.[i] || value !== active.values[i]));
           active.levelCandidates = active.levelCandidates?.map((candidates, i) => values[i] === null ? candidates : null);
+          values.forEach((value, slot) => {
+            if (value !== null) clearedSkillSlots.delete(skillSlotKey(code, modeOf(active), slot));
+          });
         }
         active.values = values;
         if (!item)
@@ -1179,7 +1191,7 @@ function showEditor(batch: Reading[], onSaved?: () => void, initial = batch[0], 
 function saveGoalPerson(person: Individual) {
   const saved = plan.individuals.find(p => p.collectionNo === person.collectionNo);
   if (saved) return saved;
-  const added = structuredClone(person);
+  const added = newServant(person.collectionNo);
   plan.individuals.push(added);
   return added;
 }
@@ -1231,7 +1243,9 @@ function renderGoals() {
         const saved = saveGoalPerson(person);
         person[mode][index] = current.value === '' ? null : Number(current.value);
         saved[mode][index] = person[mode][index];
-        if (current.value === '') for (const row of observed) appliedRows.add(row);
+        const key = skillSlotKey(person.collectionNo, mode, index);
+        if (current.value === '') clearedSkillSlots.add(key);
+        else clearedSkillSlots.delete(key);
         showDifferences();
         dirty();
       };
@@ -1282,13 +1296,25 @@ function applyScreenshots(saveReadings = true) {
   const rows = eligible.filter(r => r.code && (r.screen === 'items' || r.verified || r.nameVerified || r.exactReference));
   const confirmedRows = new Set(rows);
   const pendingGroups = new Set(rows.filter(r => !appliedRows.has(r)).map(r => `${r.screen === 'items' ? 'items' : modeOf(r)}:${r.code}`));
+  const maskClearedSlots = (row: Reading) => {
+    const code = recognizedCode(row), mode = modeOf(row);
+    return {code, mode, values: row.values.map((value, slot) => clearedSkillSlots.has(skillSlotKey(code, mode, slot)) ? null : value)};
+  };
   const readings = rows.flatMap(r => r.screen !== 'items' && pendingGroups.has(`${modeOf(r)}:${r.code}`)
-    ? [{code: r.code, mode: modeOf(r), values: r.values}] : []);
+    ? [maskClearedSlots(r)] : []);
   const automatic = eligible.filter(row => recognizedCode(row) && !confirmedRows.has(row) && !appliedRows.has(row));
   const snapshot = saveReadings ? structuredClone(confirmedPlan) : confirmedPlan;
-  applySkillReadings(snapshot, [...readings, ...automatic.flatMap(row => row.screen === 'items' ? [] : [{
-    code: recognizedCode(row), mode: modeOf(row), values: row.values,
-  }])], {keepSaved:true});
+  applySkillReadings(snapshot, [...readings, ...automatic.filter(row => row.screen !== 'items').map(maskClearedSlots)], {keepSaved:true});
+  const evidence = new Map<string, {levels: (number | null)[]; candidates: number[][]}>();
+  if (saveReadings) for (const mode of skillModes) {
+    for (const batch of groupRows(eligible.filter(row => row.screen !== 'items' && modeOf(row) === mode && recognizedCode(row)))) {
+      const code = recognizedCode(batch[0]);
+      const levels = highestSkillLevels(batch.map(maskClearedSlots), mode);
+      const candidates = pendingSkillCandidates(batch, levels).map((values, slot) =>
+        clearedSkillSlots.has(skillSlotKey(code, mode, slot)) ? [] : values);
+      evidence.set(`${mode}:${code}`, {levels, candidates});
+    }
+  }
   const deferred = new Set<string>();
   if (saveReadings) {
     // Keep the highest reading across images, but persist it only if the
@@ -1298,8 +1324,9 @@ function applyScreenshots(saveReadings = true) {
     const persistable = readings.map(reading => {
       const winner = calculated.get(reading.code)?.[reading.mode];
       const previous = saved.get(reading.code)?.[reading.mode];
+      const candidates = evidence.get(`${reading.mode}:${reading.code}`)?.candidates;
       const values = reading.values.map((value, slot) => {
-        if (value === winner?.[slot]) return value;
+        if (!candidates?.[slot].length && value === winner?.[slot]) return value;
         if (value !== null && previous?.[slot] == null) deferred.add(`${reading.mode}:${reading.code}`);
         return null;
       });
@@ -1340,7 +1367,7 @@ function applyScreenshots(saveReadings = true) {
     else if (group.some(row => row.count !== null)) conflicts.add(code);
   }
   const missingNames = eligible.filter(row => !recognizedCode(row));
-  return {snapshot, missingServants: missingNames.filter(row => row.screen !== 'items'), conflicts: conflicts.size,
+  return {snapshot, evidence, missingServants: missingNames.filter(row => row.screen !== 'items'), conflicts: conflicts.size,
     retainedStock: retainedStock.size,
     missingItems: missingNames.filter(row => row.screen === 'items').length};
 }
@@ -1357,7 +1384,7 @@ async function runCalculation(fromReview = false) {
     if (view === 'review') renderReview();
     if (intake) return;
   }
-  const {snapshot, missingServants, missingItems, conflicts, retainedStock} = applyScreenshots();
+  const {snapshot, evidence, missingServants, missingItems, conflicts, retainedStock} = applyScreenshots();
   if (!snapshot.individuals.length) {
     const pending = allRows().filter(row => row.screen !== 'items' && !recognizedCode(row) &&
       (scopeChoice === 'auto' || scopeChoice === 'both' || modeOf(row) === scopeChoice));
@@ -1381,23 +1408,14 @@ async function runCalculation(fromReview = false) {
   const scopedRows = allRows().filter(row => row.screen !== 'items' && recognizedCode(row) &&
     !removedServants.has(recognizedCode(row)) && (scope === 'both' || modeOf(row) === scope));
   if (savedScope !== scope) { savedScope = scope; save(); }
-  const evidence = new Map<string, {levels: (number | null)[]; candidates: number[][]; differences: Set<number>}>();
-  for (const mode of skillModes) {
-    for (const batch of groupRows(scopedRows.filter(row => modeOf(row) === mode))) {
-      const levels = highestSkillLevels(batch, mode);
-      const code = recognizedCode(batch[0]);
-      evidence.set(`${mode}:${code}`, {levels, candidates:pendingSkillCandidates(batch, levels),
-        differences: new Set(savedSkillDifferences(code, mode, levels).map(difference => difference.slot))});
-    }
-  }
   const pendingSlots = {normal:0, append:0};
   const retainedSkills = {normal:0, append:0};
-  const assumed = new Set<string>(), savedLevels = new Set<string>(), provisional = new Set<string>();
+  const assumed = new Set<string>(), savedLevels = new Set<string>();
+  const provisional = new Map<string, ReadSkill>();
+  const unsettled = new Set<string>();
   const savedPeople = new Map(plan.individuals.map(person => [person.collectionNo, person]));
-  const slotKey = (id: string, mode: SkillMode, index: number) => `${id}:${mode}:${index + 1}`;
   for (const person of snapshot.individuals) {
     const saved = savedPeople.get(person.collectionNo);
-    person.append = person.append.map(value => value === 0 ? 1 : value);
     if (scope === 'normal') person.appendTargets.fill(null);
     if (scope === 'append') person.normalTargets.fill(null);
     for (const mode of skillModes) {
@@ -1405,7 +1423,7 @@ async function runCalculation(fromReview = false) {
       const read = evidence.get(`${mode}:${person.collectionNo}`);
       for (const [slot, level] of person[mode].entries()) {
         if (!targets[slot]) continue;
-        const key = slotKey(person.individualId, mode, slot);
+        const key = skillSlotKey(person.collectionNo, mode, slot);
         if (blocksSkillCalculation(mode, read?.candidates[slot])) {
           person[mode][slot] = null;
           pendingSlots[mode]++;
@@ -1414,17 +1432,22 @@ async function runCalculation(fromReview = false) {
           assumed.add(key);
         } else if (read && read.levels[slot] === null) {
           savedLevels.add(key);
-        } else if (read?.differences.has(slot)) {
+        } else if (saved?.[mode][slot] != null && read?.levels[slot] != null && read.levels[slot] !== level) {
           retainedSkills[mode]++;
         } else if (saved?.[mode][slot] == null) {
-          provisional.add(key);
+          provisional.set(key, {code: person.collectionNo, mode, slot, value: level});
+          if (read?.candidates[slot].length) unsettled.add(key);
         }
       }
     }
+    person.append = person.append.map(value => value === 0 ? 1 : value);
   }
   const started = revision;
   calculating = true;
   result = null;
+  resultReadings = undefined;
+  readingSaveStatus = '';
+  readingSaveError = false;
   showView('results');
   setStatus('calculationStatus', '強化データを取得して計算しています…');
   el('retryCalculation').hidden = true;
@@ -1440,12 +1463,21 @@ async function runCalculation(fromReview = false) {
     resultScope = scope;
     for (const row of result.resources)
       materials.set(row.id, row.name);
+    let provisionalIssue = false;
     for (const issue of response.issues) {
-      const key = slotKey(issue.individualId, issue.mode, issue.slot - 1);
+      const key = skillSlotKey(issue.collectionNo, issue.mode, issue.slot - 1);
       assumed.delete(key);
       savedLevels.delete(key);
-      provisional.delete(key);
+      if (provisional.delete(key)) provisionalIssue = true;
+      unsettled.delete(key);
     }
+    const skills = [...provisional].filter(([key]) => !unsettled.has(key)).map(([, reading]) => reading);
+    const stock = response.resources.flatMap(({id, name, owned}) => owned !== null && plan.stock[id] == null &&
+      !stockOverrides.has(id) ? [{id, name, owned}] : []);
+    const saveableServants = new Set(skills.map(skill => skill.code));
+    const unregistered = snapshot.individuals.some(person => !savedPeople.has(person.collectionNo) &&
+      !saveableServants.has(person.collectionNo));
+    resultReadings = {skills, stock, needsReview: !!(pendingSlots.normal || pendingSlots.append || unsettled.size || provisionalIssue || unregistered)};
     const notices = [
       response.issues.length && !response.computedSlots ? '計算結果を表示できません。対象の強化データを確認してください。' :
         response.issues.length ? `計算できた枠は ${response.computedSlots} / ${response.requestedSlots} 枠です。合計は計算済みの枠の分です。` : '',
@@ -1459,13 +1491,14 @@ async function runCalculation(fromReview = false) {
       retainedStock ? `画像と値が異なる素材${retainedStock}件は、保存済み所持数で計算しました。` : '',
       assumed.size ? `現在レベルが未読・未入力の${assumed.size}枠は、Lv.1と仮定して計算しました。` : '',
       savedLevels.size ? `画像で未読の${savedLevels.size}枠は、保存済みレベルで計算しました。` : '',
-      provisional.size ? `画像から計算した${provisional.size}枠のレベルは、まだ育成計画に保存されていません。` : '',
     ].filter(Boolean);
     const unreadRow = scopedRows.find(row => row.values.includes(null));
-    calculationReview = skippedServants ? 'servant' : pendingSlots.normal ? 'normal' : pendingSlots.append ? 'append' :
-      retainedSkills.normal ? 'normal' : retainedSkills.append ? 'append' :
-      missingItems || conflicts || retainedStock ? 'items' : unreadRow ? modeOf(unreadRow) : undefined;
-    setStatus('calculationStatus', notices.join(' '), !!(response.issues.length || skippedServants || conflicts || assumed.size));
+    const unsettledMode = [...unsettled].map(key => provisional.get(key)?.mode).find(mode => mode !== undefined);
+    calculationReview = skippedServants ? 'servant' : pendingSlots.normal ? 'normal' : pendingSlots.append ? 'append' : unsettledMode ||
+      (retainedSkills.normal ? 'normal' : retainedSkills.append ? 'append' :
+        missingItems || conflicts || retainedStock ? 'items' : unreadRow ? modeOf(unreadRow) : undefined);
+    calculationSummary = {notices, error: !!(response.issues.length || skippedServants || conflicts || assumed.size)};
+    renderCalculationStatus();
     if (view === 'results')
       renderResults();
   }
@@ -1486,8 +1519,86 @@ async function runCalculation(fromReview = false) {
       renderGoals();
   }
 }
+function renderCalculationStatus() {
+  const {notices, error} = calculationSummary;
+  const count = resultReadings?.skills.length ?? 0;
+  const pending = count ? [`画像から計算した${count}枠のレベルは、まだ育成計画に保存されていません。`] : [];
+  setStatus('calculationStatus', [...notices, ...pending].join(' '), error);
+}
+function renderReadingSave() {
+  const panel = el('resultReadingSave');
+  const expanded = !!panel.querySelector('details[open]');
+  panel.replaceChildren();
+  if (!result || !resultReadings) return;
+  if (readingSaveStatus) {
+    const status = node('p', readingSaveStatus, readingSaveError ? 'status error' : 'status');
+    status.setAttribute('role', 'status');
+    panel.append(status);
+  }
+  const batch = resultReadings;
+  if (!batch.skills.length && !batch.stock.length) return;
+  if (batch.needsReview) {
+    panel.append(node('p', '再アクセス後も同じ結果を計算できるよう、要確認の項目や強化データを確認してから再計算してください。', 'status'));
+    return;
+  }
+  const {skills, stock} = batch;
+  const count = [skills.length ? `スキル${skills.length}枠` : '', stock.length ? `素材${stock.length}種類` : ''].filter(Boolean).join('・');
+  const details = node('details');
+  details.open = savingReadings || readingSaveError || expanded;
+  details.append(node('summary', `保存する読取値（${count}）`));
+  const rows = node('ul');
+  const names = new Map(result.breakdown.map(person => [person.collectionNo, person.name]));
+  for (const {code, mode, slot, value} of skills) {
+    const name = peopleLabels.get(code) ?? names.get(code) ?? `No.${code}`;
+    rows.append(node('li', `${name}　${modeLabel[mode]} ${slot + 1}　${shownSkillLevel(value)}`));
+  }
+  for (const {name, owned} of stock) rows.append(node('li', `${name}　${fmt(owned)}個`));
+  const action = button(savingReadings ? '保存中…' : '表示した読取値を育成計画に保存', () => void saveResultReadings(count));
+  action.disabled = savingReadings;
+  const content = node('div', '', 'reading-save-content');
+  content.append(rows, action);
+  details.append(content);
+  panel.append(details);
+}
+async function saveResultReadings(count: string) {
+  if (!result || !resultReadings || resultReadings.needsReview || savingReadings) return;
+  const calculation = result, batch = resultReadings;
+  const people = new Map(plan.individuals.map(person => [person.collectionNo, person]));
+  for (const {code, mode, slot, value} of batch.skills) {
+    let person = people.get(code);
+    if (person?.[mode][slot] != null || clearedSkillSlots.has(skillSlotKey(code, mode, slot))) continue;
+    if (!person) {
+      person = newServant(code);
+      plan.individuals.push(person);
+      people.set(code, person);
+    }
+    person[mode][slot] = value;
+  }
+  for (const {id, owned} of batch.stock) {
+    if (plan.stock[id] == null && !stockOverrides.has(id)) plan.stock[id] = owned;
+  }
+  savingReadings = true;
+  readingSaveStatus = '';
+  renderReadingSave();
+  try {
+    await save();
+    if (result !== calculation) return;
+    resultReadings = {skills: [], stock: [], needsReview: false};
+    readingSaveStatus = `${count}を育成計画に保存しました。`;
+    readingSaveError = false;
+    renderCalculationStatus();
+  } catch {
+    if (result !== calculation) return;
+    readingSaveStatus = '読取値を保存できませんでした。もう一度お試しください。';
+    readingSaveError = true;
+  } finally {
+    savingReadings = false;
+    renderReadingSave();
+  }
+}
 function renderResults() {
   const root = el('resultData');
+  renderReadingSave();
   el('reviewCalculation').hidden = !result || !calculationReview;
   if (!result) {
     el('retryCalculation').hidden = true;
@@ -1583,11 +1694,13 @@ function renderResults() {
         const value = readNumber(input.value);
         plan.stock[r.id] = value;
         stockOverrides.add(r.id);
+        if (resultReadings) resultReadings.stock = resultReadings.stock.filter(reading => reading.id !== r.id);
         r.owned = value;
         r.shortage = value === null ? null : Math.max(0, r.required - value);
         refreshShortage();
         refreshStockMetrics();
         refreshStockRows();
+        renderReadingSave();
         save();
       }
       catch (error) {
@@ -1669,8 +1782,15 @@ on('closeEditor', 'click', () => editor.close());
 on('goalServant', 'change', () => { selected = el<HTMLSelectElement>('goalServant').value; renderGoals(); });
 on('addServant', 'click', () => { if (ready)
   addPerson(); });
-on('removeServant', 'click', () => { if (!selected)
-  return; removedServants.add(selected); plan.individuals = plan.individuals.filter(p => p.collectionNo !== selected); dirty(); renderGoals(); });
+on('removeServant', 'click', () => {
+  if (!selected) return;
+  removedServants.add(selected);
+  plan.individuals = plan.individuals.filter(p => p.collectionNo !== selected);
+  for (const mode of skillModes) for (let slot = 0; slot < slotCount[mode]; slot++)
+    clearedSkillSlots.delete(skillSlotKey(selected, mode, slot));
+  dirty();
+  renderGoals();
+});
 on('qp', 'change', () => { try {
   plan.qp = readNumber(el<HTMLInputElement>('qp').value);
   dirty();
@@ -1804,6 +1924,7 @@ on('backupIn', 'change', async () => {
     savedScope = undefined;
     removedServants.clear();
     stockOverrides.clear();
+    clearedSkillSlots.clear();
     appliedRows = new WeakSet();
     dirty();
     showView(view);
@@ -1835,6 +1956,7 @@ on('deleteSaved', 'click', () => {
   updateReviewTabs([]);
   removedServants.clear();
   stockOverrides.clear();
+  clearedSkillSlots.clear();
   appliedRows = new WeakSet();
   dirty(true);
   setStatus('servantRefsStatus', '');
@@ -1860,6 +1982,7 @@ if (typeof BroadcastChannel !== 'undefined') {
     const stored = await readWorkflow();
     plan = stored.plan;
     savedScope = stored.scope;
+    for (const key of stored.clearedSlots ?? []) clearedSkillSlots.add(key);
     learning = loadLearning(stored.learning);
     verifiedLearning = await readVerifiedLearning().catch(() => emptyLearning());
   }
