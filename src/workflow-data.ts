@@ -104,7 +104,7 @@ export function highestSkillLevels(rows: readonly Pick<ReadingValues, 'values'>[
     return value == null ? highest : Math.max(highest ?? 0, value);
   }, null));
 }
-export function applySkillReadings(plan: Plan, readings: ReadingValues[]) {
+export function applySkillReadings(plan: Plan, readings: ReadingValues[], {keepSaved = false} = {}) {
   const grouped = new Map<string, ReadingValues[]>();
   for (const row of readings) {
     const key = `${row.code}:${row.mode}`;
@@ -120,6 +120,7 @@ export function applySkillReadings(plan: Plan, readings: ReadingValues[]) {
     person[mode] = person[mode].map((level, i) => {
       const read = observed[i];
       if (read === null) return mode === 'normal' && level === 0 ? 1 : level;
+      if (keepSaved && level !== null) return level;
       const minimum = mode === 'normal' ? 1 : 0;
       const corrected = batch.some(row => row.corrected?.[i] && row.values[i] != null);
       const previous = corrected || mode === 'append' && (level ?? 1) <= 1 ? minimum : level ?? minimum;

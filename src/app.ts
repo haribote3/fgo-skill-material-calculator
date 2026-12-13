@@ -198,7 +198,10 @@ function queueReviewEdit(row: Reading) {
         }
       }
       save();
-      if (changed) refreshReadingView();
+      if (changed) {
+        invalidateCalculation('読み取り結果が更新されました。もう一度計算してください。');
+        refreshReadingView();
+      }
       if (changed) prefetch(rows.filter(row => row.screen !== 'items').map(recognizedCode).filter(Boolean));
     }
   })().catch(() => setStatus('reviewStatus', '修正は保持しました。読み取り候補の更新に失敗しました。', true))
@@ -339,7 +342,17 @@ function matchAtlasFaces(rows = allRows()) {
   if (atlasFaces.length) servantRefreshPending = true;
   else if (!atlasFacesStarted) void loadAtlasFaces();
 }
-function dirty(clearVerifiedLearning = false) { revision++; result = null; save(clearVerifiedLearning); }
+function invalidateCalculation(message?: string) {
+  const hadResult = !!result;
+  revision++;
+  result = null;
+  if (message && hadResult) setStatus('calculationStatus', message);
+  if (view === 'results') renderResults();
+}
+function dirty(clearVerifiedLearning = false) {
+  invalidateCalculation('育成計画が変更されました。もう一度計算してください。');
+  save(clearVerifiedLearning);
+}
 function refreshReadingView() {
   if (editor.open) refreshEditorName?.();
   if (view === 'review') showReview();
@@ -548,11 +561,26 @@ function groupRows(rows: Reading[]) {
   return [...result.values()];
 }
 const levelText = (level: number | null) => level === null ? '未読' : level === 0 ? '－' : String(level);
+const shownSkillLevel = (level: number) => level === 0 ? '未開放' : `Lv.${level}`;
+function savedSkillDifferences(code: string, mode: SkillMode, levels: readonly (number | null)[]) {
+  const saved = plan.individuals.find(person => person.collectionNo === code)?.[mode];
+  return levels.flatMap((read, slot) => {
+    const previous = saved?.[slot];
+    return read != null && previous != null && read !== previous ? [{mode, slot, previous, read}] : [];
+  });
+}
+function showSkillDifference({mode, slot, previous, read}: ReturnType<typeof savedSkillDifferences>[number]) {
+  return `${modeLabel[mode]} ${slot + 1}　保存 ${shownSkillLevel(previous)} ／ 画像 ${shownSkillLevel(read)}`;
+}
 function stockCount(rows: Reading[]) {
   const known = rows.filter(row => row.count !== null);
   const verified = known.filter(row => row.verified);
   const values = new Set((verified.length ? verified : known).map(row => row.count));
   return values.size === 1 ? [...values][0] : null;
+}
+function savedStockDifference(code: string, count: number | null) {
+  const saved = plan.stock[code];
+  return count !== null && saved != null && count !== saved ? {saved, read:count} : undefined;
 }
 function table(headers: (string | HTMLElement)[], rows: (string | HTMLElement)[][], columns: string[] = []) {
   const out = node('table'), head = node('thead'), header = node('tr'), body = node('tbody');
@@ -588,6 +616,13 @@ function mergeItemCandidates(primary: readonly string[] = [], secondary: readonl
 function acceptedMaterial(row: ItemReading) {
   const item = itemDirectory.get(recognizedCode(row));
   return item ? isInventoryReviewItem(item) : !ignoredItems.has(row);
+}
+function acceptStock(row: ItemReading, code: string, count: number) {
+  const item = itemDirectory.get(code);
+  if (item ? !isSkillMaterial(item) : ignoredItems.has(row)) return;
+  plan.stock[code] = count;
+  stockOverrides.add(code);
+  dirty();
 }
 function materialRowOrder(row: Reading) {
   if (row.screen !== 'items') return 0;
@@ -796,21 +831,27 @@ function reviewEntries(kind: ReviewKind, rows: Reading[]) {
       const matching = batch.filter(row => modeOf(row) === mode);
       if (!matching.length) return [];
       const levels = highestSkillLevels(matching, mode);
-      return [{levels, candidates: pendingSkillCandidates(matching, levels)}];
+      return [{levels, candidates: pendingSkillCandidates(matching, levels), differences: savedSkillDifferences(code, mode, levels)}];
     });
-    const data = items ? stockCount(batch) : stats ? modes[0].levels : null;
+    const count = items ? stockCount(batch) : null;
+    const stockDifference = items ? savedStockDifference(code, count) : undefined;
+    const skillDifferences = modes.flatMap(mode => mode.differences);
+    const hasDifference = !!stockDifference || skillDifferences.length > 0;
+    const data = items ? count : stats ? modes[0].levels : null;
     const pendingLevels = modes.some(mode => mode.candidates.some(candidates => candidates.length));
     const missingValue = items ? data === null : pendingLevels || modes.some(mode => mode.levels.includes(null));
     const row = batch.find(entry => entry.verified || entry.nameVerified) ?? batch[0];
     const candidate = firstNameCandidate(row);
     const candidateName = !code && candidate ? names.get(candidate) : undefined;
-    const priority = missingName ? Number(!!candidateName) : missingValue ? 2 : 3;
+    const priority = missingName ? Number(!!candidateName) : missingValue || hasDifference ? 2 : 3;
     return {batch, code, data, row, candidate, candidateName, missingName, missingValue, priority, pendingLevels,
+      stockDifference, skillDifferences,
       levelCandidates: stats ? modes[0].candidates : undefined,
       order: items && (!missingName || candidateName) ? materialRowOrder(row) : 0,
       issues: batch.flatMap(({key}) => [
         ...(missingName ? [`${key}:name`] : []),
         ...(missingValue ? [`${key}:value`] : []),
+        ...(hasDifference ? [`${key}:saved`] : []),
       ])};
   });
 }
@@ -881,7 +922,8 @@ function renderReview() {
   if (updates.textContent !== updateText) updates.textContent = updateText;
   const filterPending = el<HTMLInputElement>('reviewOnlyPending').checked;
   const rendered = (filterPending ? pending : reviewed).map(entry => {
-    const {batch, code, data, row, candidate, candidateName, missingName, missingValue, added, pendingLevels, levelCandidates} = entry;
+    const {batch, code, data, row, candidate, candidateName, missingName, missingValue, added, pendingLevels, levelCandidates,
+      skillDifferences, stockDifference} = entry;
     const uncertain = !!entry.issues.length;
     const status = uncertain ? '要確認' : batch.some(row => row.verified) ? '確認済み' :
       batch.some(row => row.nameVerified) ? '名前確認済み' : batch.some(row => row.code) ? '読み取り済み' : '自動照合';
@@ -903,6 +945,12 @@ function renderReview() {
     const editButton = button('修正', edit, 'quiet review-edit');
     editButton.setAttribute('aria-label', `「${label}」を修正`);
     operations.append(editButton);
+    if (skillDifferences.length) operations.append(button('育成目標で確認', () => {
+      selected = code;
+      showView('goals');
+      const {mode, slot} = skillDifferences[0];
+      el('skillGoals').querySelector<HTMLSelectElement>(`[aria-label="${modeLabel[mode]} ${slot + 1} 現在"]`)?.focus();
+    }, 'quiet'));
     if (candidate && candidateName && !row.verified && !row.nameVerified) {
       const confirmName = button('名前を確定', () => {
         if (row.verified || row.nameVerified || excluded.has(row.key)) return;
@@ -940,7 +988,7 @@ function renderReview() {
             countRow.count = amount;
             countRow.countCandidate = undefined;
             countRow.verified = true;
-            stockOverrides.delete(code);
+            acceptStock(countRow, code, amount);
             queueReviewEdit(countRow);
             advanceConfirm();
           }, 'secondary review-confirm');
@@ -965,6 +1013,9 @@ function renderReview() {
     const state = node('div');
     state.append(node('span', status, `flag${uncertain ? ' review' : ''}`));
     if (added) state.append(node('span', '追加', 'review-added'));
+    for (const difference of skillDifferences) state.append(node('small', showSkillDifference(difference), 'review-missing'));
+    if (stockDifference) state.append(node('small',
+      `保存 ${fmt(stockDifference.saved)} ／ 画像 ${fmt(stockDifference.read)}`, 'review-missing'));
     if (uncertain) {
       const unread = items ? batch.some(row => row.screen === 'items' && (row.count !== null || row.countDisagrees))
         ? '所持数が不一致' : '所持数未読' :
@@ -1003,7 +1054,13 @@ function showEditor(batch: Reading[], onSaved?: () => void, initial = batch[0], 
   let active = initial;
   const discard = el<HTMLButtonElement>('discardRow');
   discard.hidden = !!onSaved;
-  discard.onclick = () => { excluded.add(active.key); editor.close(); renderReview(); renderCaptures(); };
+  discard.onclick = () => {
+    excluded.add(active.key);
+    invalidateCalculation('読み取り結果を変更しました。もう一度計算してください。');
+    editor.close();
+    renderReview();
+    renderCaptures();
+  };
   const redraw = () => {
     const image = node('img');
     image.src = active.preview;
@@ -1062,9 +1119,13 @@ function showEditor(batch: Reading[], onSaved?: () => void, initial = batch[0], 
       }
       return select;
     });
-    if (item)
+    if (item) {
       displayFields.push(labelled('所持数', number));
-    else {
+      const difference = savedStockDifference(recognizedCode(active),
+        active.count ?? (active.screen === 'items' ? active.countCandidate : null) ?? null);
+      if (difference) displayFields.push(node('p',
+        `保存 ${fmt(difference.saved)} ／ 画像 ${fmt(difference.read)}。確定すると保存済みの所持数を更新します。`, 'status'));
+    } else {
       const grid = node('div', '', 'edit-fields-grid');
       grid.append(...skillFields.map((v, i) => labelled(`${modeLabel[modeOf(active)]} ${i + 1}`, v)));
       displayFields.push(grid);
@@ -1084,7 +1145,7 @@ function showEditor(batch: Reading[], onSaved?: () => void, initial = batch[0], 
         active.count = count;
         if (active.screen === 'items') {
           active.countCandidate = undefined;
-          if (count !== null) stockOverrides.delete(code);
+          if (count !== null) acceptStock(active, code, count);
         }
         const values = skillFields.map(select => select.value === '' ? null : Number(select.value) as SkillLevel);
         if (active.screen !== 'items') {
@@ -1096,6 +1157,7 @@ function showEditor(batch: Reading[], onSaved?: () => void, initial = batch[0], 
         active.values = values;
         if (!item)
           removedServants.delete(code);
+        invalidateCalculation('読み取り結果を修正しました。もう一度計算してください。');
         queueReviewEdit(active);
         if (!item) prefetch([code]);
         if (onSaved)
@@ -1147,6 +1209,16 @@ function renderGoals() {
   root.replaceChildren(...skillModes.map(mode => {
     const group = node('section', '', 'skill-group'), target = mode === 'normal' ? 'normalTargets' : 'appendTargets';
     group.append(node('h2', modeLabel[mode]));
+    const observed = allRows().filter(row => row.screen !== 'items' && recognizedCode(row) === person.collectionNo && modeOf(row) === mode);
+    const imageLevels = highestSkillLevels(observed, mode);
+    const notes = node('div', '', 'status');
+    const showDifferences = () => {
+      notes.replaceChildren(...savedSkillDifferences(person.collectionNo, mode, imageLevels)
+        .map(difference => node('p', showSkillDifference(difference))));
+      notes.hidden = notes.childElementCount === 0;
+    };
+    showDifferences();
+    group.append(notes);
     const head = node('div', '', 'skill-row head');
     head.append(node('span', '枠'), node('span', '現在'), node('span', '目標'));
     group.append(head);
@@ -1159,10 +1231,8 @@ function renderGoals() {
         const saved = saveGoalPerson(person);
         person[mode][index] = current.value === '' ? null : Number(current.value);
         saved[mode][index] = person[mode][index];
-        for (const row of allRows()) {
-          if (row.screen !== 'items' && recognizedCode(row) === person.collectionNo && modeOf(row) === mode)
-            appliedRows.add(row);
-        }
+        if (current.value === '') for (const row of observed) appliedRows.add(row);
+        showDifferences();
         dirty();
       };
       goal.onchange = () => { saveGoalPerson(person)[target][index] = Number(goal.value); dirty(); };
@@ -1213,41 +1283,65 @@ function applyScreenshots(saveReadings = true) {
   const confirmedRows = new Set(rows);
   const pendingGroups = new Set(rows.filter(r => !appliedRows.has(r)).map(r => `${r.screen === 'items' ? 'items' : modeOf(r)}:${r.code}`));
   const readings = rows.flatMap(r => r.screen !== 'items' && pendingGroups.has(`${modeOf(r)}:${r.code}`)
-    ? [{code: r.code, mode: modeOf(r), values: r.values, corrected: r.correctedLevels}] : []);
-  applySkillReadings(confirmedPlan, readings);
+    ? [{code: r.code, mode: modeOf(r), values: r.values}] : []);
+  const automatic = eligible.filter(row => recognizedCode(row) && !confirmedRows.has(row) && !appliedRows.has(row));
+  const snapshot = saveReadings ? structuredClone(confirmedPlan) : confirmedPlan;
+  applySkillReadings(snapshot, [...readings, ...automatic.flatMap(row => row.screen === 'items' ? [] : [{
+    code: recognizedCode(row), mode: modeOf(row), values: row.values,
+  }])], {keepSaved:true});
+  const deferred = new Set<string>();
+  if (saveReadings) {
+    // Keep the highest reading across images, but persist it only if the
+    // matching level comes from a card whose name is confirmed.
+    const calculated = new Map(snapshot.individuals.map(person => [person.collectionNo, person]));
+    const saved = new Map(confirmedPlan.individuals.map(person => [person.collectionNo, person]));
+    const persistable = readings.map(reading => {
+      const winner = calculated.get(reading.code)?.[reading.mode];
+      const previous = saved.get(reading.code)?.[reading.mode];
+      const values = reading.values.map((value, slot) => {
+        if (value === winner?.[slot]) return value;
+        if (value !== null && previous?.[slot] == null) deferred.add(`${reading.mode}:${reading.code}`);
+        return null;
+      });
+      return {...reading, values};
+    });
+    applySkillReadings(confirmedPlan, persistable, {keepSaved:true});
+  }
   const conflicts = new Set<string>();
+  const retainedStock = new Set<string>();
   const identifiedStock = new Set<string>();
   for (const group of groupRows(rows.filter(r => r.screen === 'items'))) {
     const count = stockCount(group), code = group[0].code;
     if (count !== null) {
       identifiedStock.add(code);
-      if (pendingGroups.has(`items:${code}`) && !stockOverrides.has(code))
-        confirmedPlan.stock[code] = count;
+      if (savedStockDifference(code, count)) retainedStock.add(code);
+      if (pendingGroups.has(`items:${code}`) && confirmedPlan.stock[code] == null && !stockOverrides.has(code))
+        snapshot.stock[code] = confirmedPlan.stock[code] = count;
     }
     else if (group.some(row => row.count !== null))
       conflicts.add(code);
   }
   if (saveReadings && pendingGroups.size) {
-    for (const row of rows) appliedRows.add(row);
+    for (const row of rows)
+      if (row.screen === 'items' || !deferred.has(`${modeOf(row)}:${row.code}`)) appliedRows.add(row);
     dirty();
   }
 
   // An automatic match can be corrected or discarded in the review without leaving a
   // wrongly identified servant or item in the saved plan.
-  const snapshot = saveReadings ? structuredClone(confirmedPlan) : confirmedPlan;
-  const automatic = eligible.filter(row => recognizedCode(row) && !confirmedRows.has(row) && !appliedRows.has(row));
-  applySkillReadings(snapshot, automatic.filter(row => row.screen !== 'items').map(row => ({
-    code: recognizedCode(row), mode: modeOf(row), values: row.values,
-  })));
   for (const group of groupRows(automatic.filter(row => row.screen === 'items'))) {
     const code = recognizedCode(group[0]);
-    if (identifiedStock.has(code) || conflicts.has(code) || stockOverrides.has(code)) continue;
+    if (identifiedStock.has(code) || conflicts.has(code)) continue;
     const count = stockCount(group);
-    if (count !== null) snapshot.stock[code] = count;
+    if (count !== null) {
+      if (savedStockDifference(code, count)) retainedStock.add(code);
+      if (snapshot.stock[code] == null && !stockOverrides.has(code)) snapshot.stock[code] = count;
+    }
     else if (group.some(row => row.count !== null)) conflicts.add(code);
   }
   const missingNames = eligible.filter(row => !recognizedCode(row));
   return {snapshot, missingServants: missingNames.filter(row => row.screen !== 'items'), conflicts: conflicts.size,
+    retainedStock: retainedStock.size,
     missingItems: missingNames.filter(row => row.screen === 'items').length};
 }
 async function runCalculation(fromReview = false) {
@@ -1263,7 +1357,7 @@ async function runCalculation(fromReview = false) {
     if (view === 'review') renderReview();
     if (intake) return;
   }
-  const {snapshot, missingServants, missingItems, conflicts} = applyScreenshots();
+  const {snapshot, missingServants, missingItems, conflicts, retainedStock} = applyScreenshots();
   if (!snapshot.individuals.length) {
     const pending = allRows().filter(row => row.screen !== 'items' && !recognizedCode(row) &&
       (scopeChoice === 'auto' || scopeChoice === 'both' || modeOf(row) === scopeChoice));
@@ -1287,17 +1381,22 @@ async function runCalculation(fromReview = false) {
   const scopedRows = allRows().filter(row => row.screen !== 'items' && recognizedCode(row) &&
     !removedServants.has(recognizedCode(row)) && (scope === 'both' || modeOf(row) === scope));
   if (savedScope !== scope) { savedScope = scope; save(); }
-  const evidence = new Map<string, {levels: (number | null)[]; candidates: number[][]}>();
+  const evidence = new Map<string, {levels: (number | null)[]; candidates: number[][]; differences: Set<number>}>();
   for (const mode of skillModes) {
     for (const batch of groupRows(scopedRows.filter(row => modeOf(row) === mode))) {
       const levels = highestSkillLevels(batch, mode);
-      evidence.set(`${mode}:${recognizedCode(batch[0])}`, {levels, candidates:pendingSkillCandidates(batch, levels)});
+      const code = recognizedCode(batch[0]);
+      evidence.set(`${mode}:${code}`, {levels, candidates:pendingSkillCandidates(batch, levels),
+        differences: new Set(savedSkillDifferences(code, mode, levels).map(difference => difference.slot))});
     }
   }
   const pendingSlots = {normal:0, append:0};
-  const assumed = new Set<string>(), savedLevels = new Set<string>();
+  const retainedSkills = {normal:0, append:0};
+  const assumed = new Set<string>(), savedLevels = new Set<string>(), provisional = new Set<string>();
+  const savedPeople = new Map(plan.individuals.map(person => [person.collectionNo, person]));
   const slotKey = (id: string, mode: SkillMode, index: number) => `${id}:${mode}:${index + 1}`;
   for (const person of snapshot.individuals) {
+    const saved = savedPeople.get(person.collectionNo);
     person.append = person.append.map(value => value === 0 ? 1 : value);
     if (scope === 'normal') person.appendTargets.fill(null);
     if (scope === 'append') person.normalTargets.fill(null);
@@ -1315,6 +1414,10 @@ async function runCalculation(fromReview = false) {
           assumed.add(key);
         } else if (read && read.levels[slot] === null) {
           savedLevels.add(key);
+        } else if (read?.differences.has(slot)) {
+          retainedSkills[mode]++;
+        } else if (saved?.[mode][slot] == null) {
+          provisional.add(key);
         }
       }
     }
@@ -1341,6 +1444,7 @@ async function runCalculation(fromReview = false) {
       const key = slotKey(issue.individualId, issue.mode, issue.slot - 1);
       assumed.delete(key);
       savedLevels.delete(key);
+      provisional.delete(key);
     }
     const notices = [
       response.issues.length && !response.computedSlots ? '計算結果を表示できません。対象の強化データを確認してください。' :
@@ -1350,12 +1454,17 @@ async function runCalculation(fromReview = false) {
       pendingSlots.append ? `レベルの確認待ちのアペンドスキル${pendingSlots.append}枠は集計外です。` : '',
       missingItems ? `素材名が未確定の行${missingItems}件は所持数に反映していません。` : '',
       conflicts ? `画像間で所持数が食い違う素材${conflicts}件は、保存値がある場合のみ所持数に反映しています。` : '',
+      retainedSkills.normal + retainedSkills.append ?
+        `画像と値が異なるスキル${retainedSkills.normal + retainedSkills.append}枠は、保存済みレベルで計算しました。` : '',
+      retainedStock ? `画像と値が異なる素材${retainedStock}件は、保存済み所持数で計算しました。` : '',
       assumed.size ? `現在レベルが未読・未入力の${assumed.size}枠は、Lv.1と仮定して計算しました。` : '',
       savedLevels.size ? `画像で未読の${savedLevels.size}枠は、保存済みレベルで計算しました。` : '',
+      provisional.size ? `画像から計算した${provisional.size}枠のレベルは、まだ育成計画に保存されていません。` : '',
     ].filter(Boolean);
     const unreadRow = scopedRows.find(row => row.values.includes(null));
     calculationReview = skippedServants ? 'servant' : pendingSlots.normal ? 'normal' : pendingSlots.append ? 'append' :
-      missingItems || conflicts ? 'items' : unreadRow ? modeOf(unreadRow) : undefined;
+      retainedSkills.normal ? 'normal' : retainedSkills.append ? 'append' :
+      missingItems || conflicts || retainedStock ? 'items' : unreadRow ? modeOf(unreadRow) : undefined;
     setStatus('calculationStatus', notices.join(' '), !!(response.issues.length || skippedServants || conflicts || assumed.size));
     if (view === 'results')
       renderResults();

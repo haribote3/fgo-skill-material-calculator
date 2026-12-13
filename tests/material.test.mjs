@@ -57,6 +57,17 @@ test('workflow preserves unread levels, observed Lv.1 and saved levels through b
   assert.deepEqual(restored.normal,[null,7,1]);
   assert.deepEqual(restored.append,[0,1,null,10,0]);
 });
+test('review imports retain saved and manually corrected slots while filling unread values', () => {
+  const lower = {code:'90001',mode:'append',values:[1,0,5,5,6]};
+  const higher = {code:'90001',mode:'append',values:[3,3,6,8,8]};
+  const input = plan([person({append:[0,1,null,8,5]})]);
+  for (const rows of [[lower,higher], [higher,lower,higher]]) {
+    const restored = workflowPlan(structuredClone(input));
+    applySkillReadings(restored, rows, {keepSaved:true});
+    assert.deepEqual(restored.individuals[0].append,[0,1,6,8,5]);
+    assert.deepEqual(restored.individuals[0].appendTargets,input.individuals[0].appendTargets.map(level=>level ?? 10));
+  }
+});
 test('general calculation can omit coins without affecting other costs or the saved balance', () => {
   const data=make();
   data.appendPassive[4].unlockMaterials.push(cost(mat,2));

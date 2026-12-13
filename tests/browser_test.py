@@ -1574,6 +1574,7 @@ try:
         expect(isolated.get_by_label('通常スキル 3 現在')).to_have_value('10')
         isolated.locator('#calculate').click()
         expect(isolated.locator('#resultData li').filter(has_text='テスト137')).to_have_text('弓 テスト137 · 0 QP')
+        expect(isolated.locator('#calculationStatus')).to_contain_text('まだ育成計画に保存されていません')
         isolated.locator('a[data-view="review"]').click()
         print('PASS 14 screenshots in one batch and maximum duplicate skill levels in review and calculation')
         with isolated.expect_file_chooser() as append_image:
@@ -1920,6 +1921,19 @@ try:
                     Object.assign(capture.rows[0],{code:'268',suggestedCode:undefined,exactReference:true,
                         values:[null,null,9],readLevels:[null,null,9],levelCandidates:[]});
                 }
+                const comparisonLevels={'saved-lower.png':[9,9,9,6,5], 'saved-other.png':[9,9,9,5,5],
+                    'saved-higher.png':[9,9,9,8,8]};
+                const observed=comparisonLevels[file.name];
+                if (observed) {
+                    capture.screen='append';
+                    capture.rows.length=1;
+                    Object.assign(capture.rows[0],{screen:'append',code:'268',suggestedCode:undefined,exactReference:true,
+                        values:observed,readLevels:[...observed],levelCandidates:[]});
+                }
+                if (file.name==='saved-stock.png') {
+                    capture.rows.length=1;
+                    Object.assign(capture.rows[0],{code:'701',count:2});
+                }
                 return capture;
             }
             """))
@@ -1989,6 +2003,88 @@ try:
         expect(quick.locator('#calculationStatus')).to_contain_text('もう一度計算してください')
         expect(quick.locator('#resultData .metric')).to_have_count(0)
         print('PASS calculation shows actual assumed and saved slots and preserves unread state')
+
+        # Saved append levels and stock stay authoritative until explicitly changed.
+        servant_path='/nice/JP/servant/268'
+        previous_catalog=routes[servant_path]
+        routes[servant_path]={**previous_catalog,'appendSkillMaterials':{
+            level:{**step,'items':[{'item':material,'amount':2}]} for level,step in append.items()
+        }}
+        saved_plan={**empty,'stock':{'701':3},'individuals':[{
+            **unread_plan['individuals'][0],'append':[9,9,9,8,8],'appendTargets':[9]*5
+        }]}
+        def saved_totals(required, owned, shortage):
+            row=quick.locator('#resultData .stock-panel tbody tr').filter(has_text='架空の素材')
+            expect(row.locator('td').nth(1)).to_have_text(str(required))
+            expect(row.locator('input')).to_have_value(str(owned))
+            expect(row.locator('td').nth(3)).to_have_text(str(shortage))
+        def saved_photo(name, marker):
+            data=synthetic['buffer']
+            tag=b'case\0'+marker
+            chunk=b'tEXt'+tag
+            return {**synthetic,'name':name,'buffer':data[:-12]+struct.pack('>I',len(tag))+chunk+
+                    struct.pack('>I',zlib.crc32(chunk)&0xffffffff)+data[-12:]}
+        first=saved_photo('saved-lower.png',b'one')
+        other=saved_photo('saved-other.png',b'two')
+        higher=saved_photo('saved-higher.png',b'three')
+        duplicate={**first,'name':'same-screenshot.png'}
+        quick.goto(origin+'/dist/index.html')
+        quick.locator('#settings').click()
+        quick.once('dialog',lambda dialog:dialog.accept())
+        quick.locator('#backupIn').set_input_files(json_input(saved_plan))
+        expect(quick.locator('#settingsStatus')).to_contain_text('計画を読み込みました')
+        expect(quick.locator('#saveStatus')).to_have_text('自動保存済み')
+        quick.keyboard.press('Escape')
+        for images in [[first,other,duplicate], [other,first,duplicate]]:
+            quick.goto(origin+'/dist/index.html')
+            expect(quick.locator('#pick')).to_be_enabled()
+            quick.locator('#screenshots').set_input_files(images)
+            expect(quick.locator('#intakeStatus')).to_contain_text('同じ画像1枚を除外')
+            quick.locator('#openPendingReview').click()
+            expect(quick.locator('#reviewTable')).to_contain_text('保存 Lv.8 ／ 画像 Lv.6')
+            expect(quick.locator('#reviewTable')).to_contain_text('保存 Lv.8 ／ 画像 Lv.5')
+            quick.locator('#quickCalculate').click()
+            expect(quick.locator('#calculationStatus')).to_contain_text('画像と値が異なるスキル2枠')
+            saved_totals(4,3,1)
+            expect(quick.locator('#saveStatus')).to_have_text('自動保存済み',use_inner_text=False)
+        quick.locator('#reviewCalculation').click()
+        quick.get_by_role('button',name='育成目標で確認').click()
+        expect(quick.get_by_label('アペンドスキル 4 現在')).to_have_value('8')
+        quick.get_by_label('アペンドスキル 4 現在').select_option('6')
+        quick.get_by_label('アペンドスキル 5 現在').select_option('5')
+        expect(quick.get_by_label('アペンドスキル 4 目標')).to_have_value('9')
+        quick.locator('#calculate').click()
+        saved_totals(14,3,11)
+        quick.get_by_label('架空の素材の所持数').fill('4')
+        quick.get_by_label('架空の素材の所持数').press('Tab')
+        saved_totals(14,4,10)
+        expect(quick.locator('#saveStatus')).to_have_text('自動保存済み',use_inner_text=False)
+
+        quick.goto(origin+'/dist/index.html#goals')
+        expect(quick.get_by_label('アペンドスキル 4 現在')).to_have_value('6')
+        expect(quick.get_by_label('アペンドスキル 5 現在')).to_have_value('5')
+        expect(quick.get_by_label('アペンドスキル 4 目標')).to_have_value('9')
+        expect(quick.locator('#goalScope option').first).to_have_text('自動（アペンドスキルのみ）')
+        quick.locator('a[data-view="import"]').click()
+        quick.locator('#screenshots').set_input_files([higher,{
+            'name':'saved-stock.png','mimeType':'image/png','buffer':base64.b64decode(widescreen)
+        }])
+        expect(quick.locator('#intakeSummary')).to_have_text('読み取り完了 2枚')
+        quick.locator('#openPendingReview').click()
+        expect(quick.locator('#reviewTable')).to_contain_text('保存 Lv.6 ／ 画像 Lv.8')
+        quick.locator('#reviewTabs button[data-kind="items"]').click()
+        expect(quick.locator('#reviewTable')).to_contain_text('保存 4 ／ 画像 2')
+        quick.locator('#quickCalculate').click()
+        expect(quick.locator('#calculationStatus')).to_contain_text('画像と値が異なる素材1件')
+        saved_totals(14,4,10)
+        quick.locator('#reviewCalculation').click()
+        quick.locator('#reviewTabs button[data-kind="items"]').click()
+        quick.locator('#reviewTable .table-row-button').click()
+        expect(quick.locator('#rowEditor')).to_contain_text('確定すると保存済みの所持数を更新します')
+        quick.get_by_role('button',name='確定して再計算').click()
+        saved_totals(14,2,12)
+        routes[servant_path]=previous_catalog
+        print('PASS saved level and stock differences, duplicate and reversed imports, deliberate edits and restore')
 
         quick.goto(origin+'/dist/verification.html')
         quick.locator('#auditScreenshots').set_input_files({**synthetic,'name':'check-candidates.png'})
