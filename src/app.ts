@@ -1,7 +1,7 @@
 import { emptyPlan, isInventoryReviewItem, isSkillMaterial, materialOrder, type Individual, type Plan } from './material-core.js';
 import { downloadJson, imageDigest, readLocalJson } from './local-references.js';
 import { isId } from './recognition-core.js';
-import { AtlasData, applySkillReadings, atlasFaceCollectionNo, classifyFaceFilename, highestSkillLevels, newServant, readWorkflow, saveWorkflow, servantClassRank, servantDirectoryLabels, servantDisplayName, servantLabel, skillModes, slotCount, workflowPlan, type NamedEntry, type Result, type SkillMode, type SkillScope } from './workflow-data.js';
+import { AtlasData, applySkillReadings, atlasFaceCollectionNo, classifyFaceFilename, highestSkillLevels, newServant, readWorkflow, saveWorkflow, servantClassRank, servantDirectoryLabels, servantDisplayName, skillModes, slotCount, workflowPlan, type NamedEntry, type Result, type SkillMode, type SkillScope } from './workflow-data.js';
 import { emptyLearning, faceIconReference, inspectScreenshot, keepFaceLearning, learnRow, loadLearning, mergeLearning, savedServantReferences, type Capture, type Reading } from './workflow-images.js';
 import { reviewInWorker, smallReading } from './review-work.js';
 import { applyVerifiedLearning, parseRecognitionExamples, readVerifiedLearning, verifiedServantUpdates } from './verification-learning.js';
@@ -11,6 +11,7 @@ import { atlasFaceCacheReady, atlasFaceGalleryInWorker } from './atlas-face-gall
 import { loadAtlasClassIcons, type AtlasClassIcon } from './servant-class.js';
 import { loadMaterialIcons, matchMaterialIcon } from './atlas-material-icons.js';
 import {emptyStockUpdateHistory, patchStock, stockUpdateHistory, stockUpdateReview, type StockUpdateHistory} from './stock-refresh.js';
+import { normalizeServantQuery, servantSearchDirectory } from './servant-search.js';
 import type { Reference } from './recognition-core.js';
 import type { SkillLevel } from './skill-core.js';
 const el = <T extends HTMLElement = HTMLElement>(id: string) => document.getElementById(id) as T;
@@ -64,6 +65,7 @@ const people = new Map<string, string>(), materials = new Map<string, string>();
 const itemDirectory = new Map<string, NamedEntry>();
 const peopleLabels = new Map<string, string>();
 const peopleClasses = new Map<string, string>();
+let servantSearch = servantSearchDirectory([]);
 const captures = new Map<string, Capture>();
 const captureRetryErrors = new WeakMap<Capture, string>();
 let retryingCapture: Capture | undefined;
@@ -135,7 +137,9 @@ async function loadDirectory(items: boolean) {
       people.set(entry.id, servantDisplayName(entry));
       if (entry.classLabel) peopleClasses.set(entry.id, entry.classLabel);
     }
-    const labels = servantDirectoryLabels(list.map(entry => ({...entry, classLabel: entry.classLabel ?? atlasClasses[entry.id]})));
+    const directory = list.map(entry => ({...entry, classLabel: entry.classLabel ?? atlasClasses[entry.id]}));
+    servantSearch = servantSearchDirectory(directory);
+    const labels = servantDirectoryLabels(directory);
     for (const [id, label] of labels) peopleLabels.set(id, label);
   }
   return list;
@@ -338,6 +342,7 @@ async function loadAtlasFaces() {
       if (request.signal.aborted) return;
       if (directory?.length) {
         atlasPeople = directory;
+        if (!peopleClasses.size) servantSearch = servantSearchDirectory(directory);
         atlasClasses = Object.fromEntries(directory.flatMap(entry => entry.classLabel ? [[entry.id, entry.classLabel]] : []));
         for (const entry of directory) {
           if (!people.has(entry.id)) people.set(entry.id, servantDisplayName(entry));
@@ -1002,7 +1007,7 @@ function directoryPicker(items: boolean) {
   let list: NamedEntry[] = [];
   let selectedCode = '';
   let edited = false;
-  const choiceLabel = (entry: NamedEntry) => items ? entry.name : peopleLabels.get(entry.id) ?? servantLabel(entry);
+  const choiceLabel = (entry: NamedEntry) => items ? entry.name : servantSearch.entry(entry.id)?.label ?? entry.name;
   const draw = (entries: NamedEntry[], emptyLabel = '該当する候補がありません') => {
     choices.replaceChildren(...entries.map(entry => new Option(choiceLabel(entry), entry.id)));
     choices.disabled = entries.length === 0;
@@ -1012,9 +1017,8 @@ function directoryPicker(items: boolean) {
       choices.value = selectedCode;
   };
   const filter = () => {
-    const query = normalize(input.value);
-    draw(list.filter(entry => normalize(choiceLabel(entry)).includes(query) ||
-      (!items && (normalize(entry.name).includes(query) || entry.id.startsWith(query)))));
+    const query = items ? normalize(input.value) : normalizeServantQuery(input.value);
+    draw(list.filter(entry => items ? normalize(entry.name).includes(query) : servantSearch.matches(entry.id, query)));
   };
   draw([], '読み込み中…');
   input.oninput = () => {
@@ -1025,7 +1029,7 @@ function directoryPicker(items: boolean) {
   const choose = (id: string) => {
     selectedCode = id;
     choices.value = id;
-    input.value = names.get(id) ?? (items ? '' : id);
+    input.value = items ? names.get(id) ?? '' : servantSearch.entry(id)?.name ?? names.get(id) ?? id;
   };
   const select = (id: string) => {
     edited = true;
@@ -1045,7 +1049,7 @@ function directoryPicker(items: boolean) {
         if (items) list = list.filter(isInventoryReviewItem).sort((a, b) => materialOrder(a.background) - materialOrder(b.background));
         if (!input.isConnected) return;
         if (selectedCode) {
-          input.value = names.get(selectedCode) ?? input.value;
+          choose(selectedCode);
           draw(list);
         } else {
           filter();
@@ -1057,10 +1061,9 @@ function directoryPicker(items: boolean) {
       }
     },
     code() {
-      const raw = normalize(input.value);
-      const labelled = list.filter(entry => normalize(choiceLabel(entry)) === raw || normalize(names.get(entry.id) ?? '') === raw);
-      const matches = labelled.length ? labelled : list.filter(entry => normalize(entry.name) === raw);
-      const code = selectedCode || (!items && raw.match(/^\d+(?=\s|$)/)?.[0]) || (matches.length === 1 ? matches[0].id : '');
+      const query = items ? normalize(input.value) : normalizeServantQuery(input.value);
+      const exactItems = items ? list.filter(entry => normalize(entry.name) === query) : [];
+      const code = selectedCode || (items ? exactItems.length === 1 ? exactItems[0].id : '' : servantSearch.resolve(query));
       const item = items ? itemDirectory.get(code) : undefined;
       if (!isId(code) || items && (!item || !isInventoryReviewItem(item))) {
         throw new Error(items ? '素材名を検索して候補を選んでください。' : '名前を検索して候補を選ぶか、図鑑番号を入力してください。');
@@ -1488,15 +1491,8 @@ function saveGoalPerson(person: Individual) {
   return added;
 }
 const goalClassOf = (code: string) => peopleClasses.get(code) ?? atlasClasses[code] ?? 'クラス不明';
-function normalizeGoalName(value: string) {
-  return value.replace(/\p{Default_Ignorable_Code_Point}/gu, '').normalize('NFKC').trim().toLowerCase()
-    .replace(/[ァ-ヶヽヾ]/g, kana => String.fromCharCode(kana.charCodeAt(0) - 0x60));
-}
-const goalFiltersActive = () => !!(normalizeGoalName(goalSearch.value) || goalClass.value);
-function goalMatches(code: string) {
-  if (goalClass.value && goalClassOf(code) !== goalClass.value) return false;
-  const query = normalizeGoalName(goalSearch.value);
-  return !query || normalizeGoalName(peopleLabels.get(code) ?? people.get(code) ?? '').includes(query);
+function goalMatches(code: string, query = normalizeServantQuery(goalSearch.value)) {
+  return (!goalClass.value || goalClassOf(code) === goalClass.value) && servantSearch.matches(code, query);
 }
 function resetGoalFilters() {
   goalSearch.value = '';
@@ -1514,16 +1510,17 @@ function renderGoals() {
     goalClass.replaceChildren(new Option('すべて', ''), ...classes.map(label => new Option(label, label)));
     goalClass.value = desiredClass;
   }
-  const visible = people.filter(person => goalMatches(person.collectionNo)).sort((a, b) =>
+  const query = normalizeServantQuery(goalSearch.value);
+  const visible = people.filter(person => goalMatches(person.collectionNo, query)).sort((a, b) =>
     servantClassRank(goalClassOf(a.collectionNo)) - servantClassRank(goalClassOf(b.collectionNo)) ||
     Number(a.collectionNo) - Number(b.collectionNo));
-  const filtered = goalFiltersActive();
+  const filtered = !!(query || goalClass.value);
   el('goalFilterSummary').hidden = !filtered;
   if (filtered) setStatus('goalFilterCount', `${visible.length}騎 ／ 全${people.length}騎`);
   const list = el<HTMLSelectElement>('goalServant');
   if (!visible.some(p => p.collectionNo === selected))
     selected = visible[0]?.collectionNo ?? '';
-  list.replaceChildren(...visible.map(p => new Option(peopleLabels.get(p.collectionNo) ?? `No.${p.collectionNo}`, p.collectionNo)));
+  list.replaceChildren(...visible.map(p => new Option(servantSearch.entry(p.collectionNo)?.label ?? `No.${p.collectionNo}`, p.collectionNo)));
   if (!selected)
     list.append(new Option(filtered ? '条件に合うサーヴァントはありません' : '登録済みのサーヴァントはありません', ''));
   list.value = selected;
@@ -2183,7 +2180,8 @@ el('bulkFields').append(labelled('通常', normalBulk), labelled('アペンド',
 on('bulkApply', 'click', () => {
   const visible = new Set(Array.from(el<HTMLSelectElement>('goalServant').options, option => option.value));
   const {snapshot} = applyScreenshots(false);
-  const targets = snapshot.individuals.filter(person => visible.has(person.collectionNo) && goalMatches(person.collectionNo));
+  const query = normalizeServantQuery(goalSearch.value);
+  const targets = snapshot.individuals.filter(person => visible.has(person.collectionNo) && goalMatches(person.collectionNo, query));
   if (!targets.length) return;
   for (const person of targets) {
     const saved = saveGoalPerson(person);

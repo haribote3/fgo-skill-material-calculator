@@ -8,7 +8,8 @@ import { atlasFaceCacheReady, atlasFaceGalleryInWorker } from './atlas-face-gall
 import { reviewInWorker, smallReading } from './review-work.js';
 import { loadAtlasClassIcons } from './servant-class.js';
 import { itemCountTemplateVersion } from './item-count-templates.js';
-import { AtlasData, servantDisplayName } from './workflow-data.js';
+import { normalizeServantQuery, servantSearchDirectory } from './servant-search.js';
+import { AtlasData, servantDisplayName, type NamedEntry } from './workflow-data.js';
 import { emptyLearning, inspectScreenshot, type Capture } from './workflow-images.js';
 import { learnVerifiedCapture, readVerificationFaces } from './verification-learning.js';
 import type { SkillLevel } from './skill-core.js';
@@ -60,6 +61,8 @@ const blankStarts = new Set<string>();
 const drafts = new WeakMap<Answer, Map<string, CardDraft>>();
 const names = new Map<string, string>();
 const servantClasses = new Map<string, string>();
+const servantEntries = new Map<string, NamedEntry>();
+let servantSearch = servantSearchDirectory([]);
 const materialNames = new Map<string, string>();
 const materialChoiceLabels = new Map<string, string>();
 const visibleNames = new Map<Capture['rows'][number], () => void>();
@@ -320,10 +323,29 @@ function pictureCard(row: Capture['rows'][number], bounds: CardAnswer['bounds'],
 
   const name = node('input');
   name.type = 'text';
-  name.setAttribute('list', item ? 'auditMaterials' : 'auditNames');
+  if (item) name.setAttribute('list', 'auditMaterials');
   name.placeholder = item ? '素材名を入力' : '名前・図鑑番号';
   let currentId = draft.id ?? null;
   let nameEdited = draft.id !== undefined;
+  let selectedServant = '';
+  let searchActive = false;
+  const searchChoices = node('select');
+  searchChoices.size = 4;
+  searchChoices.setAttribute('aria-label', 'サーヴァントの候補');
+  const searchField = label('サーヴァントの候補', searchChoices);
+  searchField.hidden = true;
+  let renderedSearch = '';
+  function refreshSearchChoices() {
+    if (item) return;
+    const query = normalizeServantQuery(name.value);
+    const matches = searchActive && query && !rejected.checked ? servantSearch.choices(query) : [];
+    searchField.hidden = matches.length === 0;
+    const signature = matches.map(({id, label}) => `${id}:${label}`).join('\n');
+    if (signature === renderedSearch) return;
+    renderedSearch = signature;
+    searchChoices.replaceChildren(...matches.map(({id, label}) => new Option(label, id)));
+    searchChoices.selectedIndex = -1;
+  }
 
   const rejected = node('input');
   rejected.type = 'checkbox';
@@ -333,6 +355,7 @@ function pictureCard(row: Capture['rows'][number], bounds: CardAnswer['bounds'],
   const nameLabel = label(item ? '素材名' : 'サーヴァント', name);
   name.setAttribute('aria-label', item ? '画像に写っている素材名' : '画像に写っているサーヴァント');
   identity.append(nameLabel);
+  if (!item) identity.append(searchField);
   if (queued) identity.append(namesFound);
 
   const values = node('div', '', 'audit-levels');
@@ -383,6 +406,7 @@ function pictureCard(row: Capture['rows'][number], bounds: CardAnswer['bounds'],
     name.disabled = !answer || rejected.checked;
     rejected.disabled = !answer;
     quantity.disabled = !answer || rejected.checked;
+    refreshSearchChoices();
     for (const slot of slots) slot.disabled = !answer || rejected.checked;
     editor.querySelectorAll<HTMLButtonElement>('.audit-option').forEach(button => {
       button.disabled = !answer || rejected.checked;
@@ -457,10 +481,9 @@ function pictureCard(row: Capture['rows'][number], bounds: CardAnswer['bounds'],
 
   function readName() {
     if (!nameEdited) return currentId;
-    const value = normalizeName(name.value);
-    const numeric = item ? undefined : value.match(/^([1-9]\d*)(?=\s|$)/)?.[1];
-    const matches = [...knownNames].filter(([, entry]) => normalizeName(entry) === value);
-    const id = numeric ?? (matches.length === 1 ? matches[0][0] : null);
+    const value = item ? normalizeName(name.value) : normalizeServantQuery(name.value);
+    const matches = item ? [...knownNames].filter(([, entry]) => normalizeName(entry) === value) : [];
+    const id = item ? matches.length === 1 ? matches[0][0] : null : selectedServant || servantSearch.resolve(value) || null;
     if (!value || isId(id)) {
       name.setCustomValidity('');
       return id;
@@ -475,12 +498,19 @@ function pictureCard(row: Capture['rows'][number], bounds: CardAnswer['bounds'],
   name.onchange = () => {
     nameEdited = true;
     currentId = readName();
-    if (!name.reportValidity()) return;
+    if (!name.validity.valid) {
+      if (item) name.reportValidity();
+      else name.setCustomValidity('');
+      return;
+    }
     delete name.dataset.suggested;
     save({id: currentId});
   };
   name.oninput = () => {
     nameEdited = true;
+    selectedServant = '';
+    searchActive = true;
+    refreshSearchChoices();
     name.setCustomValidity('');
     if (queued) {
       const id = readName();
@@ -491,6 +521,20 @@ function pictureCard(row: Capture['rows'][number], bounds: CardAnswer['bounds'],
         updateConfirm();
       }
     }
+  };
+  searchChoices.onchange = () => {
+    const choice = servantSearch.entry(searchChoices.value);
+    if (!choice) return;
+    selectedServant = choice.id;
+    searchActive = false;
+    currentId = choice.id;
+    nameEdited = true;
+    name.value = choice.name;
+    name.setCustomValidity('');
+    delete name.dataset.suggested;
+    name.focus();
+    refreshSearchChoices();
+    save({id: currentId});
   };
   rejected.onchange = () => {
     update();
@@ -559,6 +603,11 @@ function pictureCard(row: Capture['rows'][number], bounds: CardAnswer['bounds'],
         namesFound.replaceChildren(...options.map(([id, text]) => {
           const option = candidateButton(text, () => {
             currentId = id;
+            if (!item) {
+              selectedServant = id;
+              searchActive = false;
+              refreshSearchChoices();
+            }
             nameEdited = true;
             name.value = item ? text : `${id} ${text}`;
             name.setCustomValidity('');
@@ -571,6 +620,7 @@ function pictureCard(row: Capture['rows'][number], bounds: CardAnswer['bounds'],
       }
       updateConfirm();
     }
+    if (editor.isConnected) refreshSearchChoices();
     readout.hidden = !showRead.checked;
     if (readout.hidden) return;
     if (row.screen === 'items') {
@@ -641,6 +691,7 @@ function pictureCard(row: Capture['rows'][number], bounds: CardAnswer['bounds'],
       return copy;
     }));
     el('auditRepairFields').replaceChildren(editor);
+    refreshSearchChoices();
     repairForm.onsubmit = event => {
       event.preventDefault();
       const value = readValues();
@@ -986,7 +1037,9 @@ async function readFaceGallery() {
   const atlasClasses: Record<string, string> = {};
   try {
     const faces = await atlasFaceGalleryInWorker(({people}) => {
-      for (const {id, name, classLabel} of people ?? []) {
+      for (const entry of people ?? []) {
+        const {id, name, classLabel} = entry;
+        if (!servantEntries.has(id)) servantEntries.set(id, entry);
         if (!names.has(id)) names.set(id, servantDisplayName({id, name}));
         if (classLabel) {
           atlasClasses[id] = classLabel;
@@ -994,6 +1047,7 @@ async function readFaceGallery() {
         }
       }
     }, request.signal);
+    servantSearch = servantSearchDirectory(servantEntries.values());
     if (!faces.missing && typeof BroadcastChannel !== 'undefined') {
       const cacheReady = new BroadcastChannel(atlasFaceCacheReady);
       cacheReady.postMessage(null);
@@ -1047,13 +1101,11 @@ async function suggestNames() {
   try {
     const people = await atlas.servantList();
     for (const entry of people) {
+      servantEntries.set(entry.id, entry);
       names.set(entry.id, servantDisplayName(entry));
       if (entry.classLabel) servantClasses.set(entry.id, entry.classLabel);
     }
-    el('auditNames').replaceChildren(...people.map(({id, name}) => {
-      const label = `${id} ${name.trim()}`;
-      return new Option(label, label);
-    }));
+    servantSearch = servantSearchDirectory(servantEntries.values());
     refreshNames();
   } catch {
     namesStarted = false;
