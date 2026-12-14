@@ -837,6 +837,8 @@ try:
         for code,name,klass in [
             (284,'アルトリア・キャスター','caster'),(386,'アルトリア・キャスター','berserker'),
             (314,'光のコヤンスカヤ','assassin'),(334,'闇のコヤンスカヤ','foreigner'),
+            (216,'ジャンヌ・ダルク','archer'),(219,'ジャンヌ・ダルク〔オルタ〕','berserker'),
+            (261,'宮本武蔵','berserker'),
             (501,'同名候補','saber'),(502,'同名候補','saber'),
         ]:
             routes['/export/JP/basic_servant.json'].append(
@@ -847,6 +849,10 @@ try:
             }
 
         def check_servant_search(name, choices):
+            name.fill('水着じゃんぬ')
+            expect(choices.locator('option')).to_have_text(['弓 ジャンヌ・ダルク','狂 ジャンヌ・ダルク〔オルタ〕'])
+            name.fill('水着武')
+            expect(choices.locator('option')).to_have_text(['狂 宮本武蔵'])
             for query in ('光のコヤンスカヤ','光コヤン'):
                 name.fill(query)
                 expect(choices.locator('option')).to_have_text(['殺 光のコヤンスカヤ'])
@@ -958,7 +964,7 @@ try:
         expect(app.locator('#editStatus')).to_contain_text('確認後に計算が始まります')
         servant=app.get_by_label('サーヴァント',exact=True)
         choices=app.get_by_label('サーヴァントの候補')
-        expect(choices.locator('option')).to_have_count(147)
+        expect(choices.locator('option')).to_have_count(len(routes['/export/JP/basic_servant.json']))
         expect(servant).to_have_value('検証サーヴァント')
         expect(choices).to_have_value('268')
         check_servant_search(servant, choices)
@@ -1096,7 +1102,7 @@ try:
         expect(app.locator('#review')).to_contain_text('未開放のスキルはLv.1として計算します。')
         app.locator('a[data-view="goals"]').click()
         app.locator('#addServant').click()
-        expect(app.get_by_label('サーヴァントの候補').locator('option')).to_have_count(147)
+        expect(app.get_by_label('サーヴァントの候補').locator('option')).to_have_count(len(routes['/export/JP/basic_servant.json']))
         app.locator('#closeEditor').click()
         expect(app.get_by_label('通常スキル 1 現在')).to_have_value('7')
         unread_append=app.get_by_label('アペンドスキル 5 現在')
@@ -2775,8 +2781,15 @@ try:
         add_name.fill('コヤン')
         add_choices.select_option('314')
         plan_page.get_by_role('button',name='この内容で確定').click()
+        for code in ('216','219'):
+            plan_page.locator('#addServant').click()
+            add_name.fill('水着ジャンヌ')
+            add_choices.select_option(code)
+            plan_page.get_by_role('button',name='この内容で確定').click()
         goals=plan_page.locator('#goalServant')
         goal_query=plan_page.locator('#goalSearch')
+        goal_query.fill('水着ジャンヌ')
+        expect(goals.locator('option')).to_have_text(['弓 ジャンヌ・ダルク','狂 ジャンヌ・ダルク〔オルタ〕'])
         for query in ('光のコヤンスカヤ','光コヤン'):
             goal_query.fill(query)
             expect(goals.locator('option')).to_have_text(['殺 光のコヤンスカヤ'])
