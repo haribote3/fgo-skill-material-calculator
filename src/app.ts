@@ -418,7 +418,10 @@ function showView(target: string) {
 function chooseFiles(review = false) { if (!ready || intake)
   return; nextPickerReview = review; picks.click(); }
 function renderSavedPlanAction() {
-  el('calculateSavedPlan').hidden = !ready || intake || captures.size > 0 || !plan.individuals.length;
+  const count = plan.individuals.length;
+  el('savedPlanActions').hidden = !ready || count === 0;
+  el('savedPlanCount').textContent = count ? `登録済み ${fmt(count)}騎` : '';
+  el('calculateSavedPlan').hidden = !ready || !count || intake || captures.size > 0;
 }
 function renderCaptures() {
   const cap = [...captures.values()];
@@ -1485,11 +1488,15 @@ function saveGoalPerson(person: Individual) {
   return added;
 }
 const goalClassOf = (code: string) => peopleClasses.get(code) ?? atlasClasses[code] ?? 'クラス不明';
-const goalFiltersActive = () => !!(goalSearch.value.trim() || goalClass.value);
+function normalizeGoalName(value: string) {
+  return value.replace(/\p{Default_Ignorable_Code_Point}/gu, '').normalize('NFKC').trim().toLowerCase()
+    .replace(/[ァ-ヶヽヾ]/g, kana => String.fromCharCode(kana.charCodeAt(0) - 0x60));
+}
+const goalFiltersActive = () => !!(normalizeGoalName(goalSearch.value) || goalClass.value);
 function goalMatches(code: string) {
   if (goalClass.value && goalClassOf(code) !== goalClass.value) return false;
-  const query = goalSearch.value.normalize('NFKC').toLowerCase().trim();
-  return !query || (peopleLabels.get(code) ?? people.get(code) ?? '').normalize('NFKC').toLowerCase().includes(query);
+  const query = normalizeGoalName(goalSearch.value);
+  return !query || normalizeGoalName(peopleLabels.get(code) ?? people.get(code) ?? '').includes(query);
 }
 function resetGoalFilters() {
   goalSearch.value = '';

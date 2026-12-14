@@ -821,7 +821,7 @@ try:
         normal['9']['items'].extend({'item':entry,'amount':1} for entry in [gold,silver,piece,monument,unrelated])
         append={str(level):{'qp':200,'items':[]} for level in range(1,10)}
         early_servants=[{'id':i,'collectionNo':i,'name':f'テスト{i}','type':'normal'} for i in range(1,141)]
-        early_servants[136]['className']='archer'
+        early_servants[136].update(name='テスト・アルトリア137',className='archer')
         routes={
             '/export/JP/basic_servant.json':early_servants+[{'id':100100,'collectionNo':268,'name':'検証サーヴァント','className':'saber','type':'normal'}],
             '/export/JP/nice_item.json':[material,coin,silver,gold,piece,monument,unrelated],
@@ -829,7 +829,7 @@ try:
                                    'skillMaterials':normal,'appendSkillMaterials':append,
                                    'appendPassive':[{'num':slot,'unlockMaterials':[{'item':coin,'amount':120}]} for slot in range(100,105)],
                                    'coin':{'item':coin}},
-            '/nice/JP/servant/137':{'id':137,'collectionNo':137,'name':'テスト137',
+            '/nice/JP/servant/137':{'id':137,'collectionNo':137,'name':'テスト・アルトリア137',
                                    'skillMaterials':normal,'appendSkillMaterials':append,'appendPassive':[]},
             '/nice/JP/servant/139':{'id':139,'collectionNo':139,'name':'テスト139',
                                    'skillMaterials':normal,'appendSkillMaterials':append,'appendPassive':[]},
@@ -1538,7 +1538,7 @@ try:
         })
         expect(isolated.locator('#intakeStatus')).to_contain_text('1枚を追加')
         isolated.locator('#openReview').click()
-        expect(isolated.locator('#reviewTable')).not_to_contain_text('テスト137')
+        expect(isolated.locator('#reviewTable')).not_to_contain_text('テスト・アルトリア137')
         saved_examples=verification.evaluate("""async () =>
             (await (await import('./verification-learning.js')).readVerifiedLearning())""")
         with verification.expect_download() as exported_examples:
@@ -1547,7 +1547,7 @@ try:
         samples=exported_examples.value.path().read_bytes()
         assert verification.evaluate("""async () =>
             (await (await import('./verification-learning.js')).readVerifiedLearning())""")==saved_examples
-        expect(isolated.locator('#reviewTable')).not_to_contain_text('テスト137')
+        expect(isolated.locator('#reviewTable')).not_to_contain_text('テスト・アルトリア137')
         settings_page=workflow.new_page()
         settings_page.goto(origin+'/dist/index.html')
         expect(settings_page.locator('#pick')).to_be_enabled()
@@ -1556,7 +1556,7 @@ try:
             'name':'examples.json','mimeType':'application/json','buffer':samples
         })
         expect(settings_page.locator('#readingExamplesStatus')).to_contain_text('読み取り用データを適用しました')
-        expect(isolated.locator('#reviewTable')).to_contain_text('テスト137',timeout=15000)
+        expect(isolated.locator('#reviewTable')).to_contain_text('テスト・アルトリア137',timeout=15000)
         verified=verification.evaluate("""async () =>
             (await (await import('./verification-learning.js')).readVerifiedLearning())""")
         training_sha=json.loads(original_truth)['images'][0]['sha']
@@ -1576,7 +1576,7 @@ try:
         })
         expect(isolated.locator('#intakeStatus')).to_contain_text('1枚を追加')
         isolated.locator('#openReview').click()
-        expect(isolated.locator('#reviewTable')).to_contain_text('テスト137',timeout=15000)
+        expect(isolated.locator('#reviewTable')).to_contain_text('テスト・アルトリア137',timeout=15000)
         print('PASS verifier ignores saved digit examples and drafts; explicit main import updates faces across tabs')
         def duplicate_grid(index):
             block=b'tEXt'+f'test\0bulk screenshot {index}'.encode()
@@ -1615,7 +1615,7 @@ try:
         bulk.value.set_files([duplicate_grid(index) for index in range(14)])
         expect(isolated.locator('#reviewStatus')).to_contain_text('14枚を追加',timeout=60000)
         expect(isolated.locator('#captures article')).to_have_count(15)
-        duplicate_servant=isolated.locator('#reviewTable tbody tr').filter(has=isolated.locator('.table-row-button',has_text='テスト137'))
+        duplicate_servant=isolated.locator('#reviewTable tbody tr').filter(has=isolated.locator('.table-row-button',has_text='テスト・アルトリア137'))
         expect(duplicate_servant).to_have_count(1)
         expect(duplicate_servant.locator('.read-levels')).to_have_text('101010')
         duplicate_servant.locator('.table-row-button').click()
@@ -1626,16 +1626,19 @@ try:
         isolated.locator('#addServant').click()
         isolated.get_by_label('サーヴァント',exact=True).fill('268')
         isolated.get_by_role('button',name='この内容で確定').click()
-        expect(isolated.locator('#goalServant option')).to_have_text(['剣 検証サーヴァント','弓 テスト137'])
+        expect(isolated.locator('#goalServant option')).to_have_text(['剣 検証サーヴァント','弓 テスト・アルトリア137'])
         goal_search=isolated.locator('#goalSearch')
         goal_class=isolated.locator('#goalClass')
-        goal_search.fill('テスト１３７')
+        for query in ('あるとりあ','あ\u00ad\u00adるとりあ','アルトリア','ｱﾙﾄﾘｱ','テスト・アルトリア１３７'):
+            goal_search.fill(query)
+            expect(isolated.locator('#goalServant option')).to_have_text(['弓 テスト・アルトリア137'])
+        goal_search.fill('あるとりあ')
         goal_class.select_option('剣')
         expect(isolated.locator('#goalServant')).to_be_disabled()
         expect(isolated.locator('#bulkApply')).to_be_disabled()
         expect(isolated.locator('#calculate')).to_be_enabled()
         goal_class.select_option('弓')
-        expect(isolated.locator('#goalServant option')).to_have_text(['弓 テスト137'])
+        expect(isolated.locator('#goalServant option')).to_have_text(['弓 テスト・アルトリア137'])
         expect(isolated.locator('#goalFilterCount')).to_have_text('1騎 ／ 全2騎')
         isolated.locator('.bulk-options summary').click()
         isolated.locator('#bulkFields').get_by_label('通常',exact=True).select_option('9')
@@ -1645,7 +1648,7 @@ try:
         assert isolated.evaluate("""async () => Object.fromEntries((await (await import('./workflow-data.js')).readWorkflow())
           .plan.individuals.map(person=>[person.collectionNo,person.normalTargets]))""")=={'268':[10]*3,'137':[9]*3}
         isolated.locator('#clearGoalFilters').click()
-        expect(isolated.locator('#goalServant option')).to_have_text(['剣 検証サーヴァント','弓 テスト137'])
+        expect(isolated.locator('#goalServant option')).to_have_text(['剣 検証サーヴァント','弓 テスト・アルトリア137'])
         isolated.set_viewport_size({'width':320,'height':740})
         assert isolated.evaluate('document.documentElement.scrollWidth===innerWidth')
         isolated.set_viewport_size({'width':375,'height':812})
@@ -1656,7 +1659,7 @@ try:
         assert isolated.evaluate("""async () => (await (await import('./workflow-data.js')).readWorkflow())
           .plan.individuals.find(person=>person.collectionNo==='137').normal""")==[None,None,None]
         isolated.locator('#calculate').click()
-        expect(isolated.locator('#resultData li').filter(has_text='テスト137')).to_have_text('弓 テスト137 · 0 QP')
+        expect(isolated.locator('#resultData li').filter(has_text='テスト・アルトリア137')).to_have_text('弓 テスト・アルトリア137 · 0 QP')
         expect(isolated.locator('#calculationStatus')).to_contain_text('まだ育成計画に保存されていません')
         isolated.locator('a[data-view="review"]').click()
         print('PASS 14 screenshots in one batch and maximum duplicate skill levels in review and calculation')
@@ -1809,7 +1812,7 @@ try:
         retry_faces.locator('#screenshots').set_input_files(synthetic)
         retry_faces.locator('#openReview').click()
         auto_faces=retry_faces.locator('#reviewTable .table-row-button')
-        expect(auto_faces.first).to_have_text('弓 テスト137')
+        expect(auto_faces.first).to_have_text('弓 テスト・アルトリア137')
         atlas_faces[face_root+'f_2001001.png']=png(variant=1,size=128)
         retry_faces.locator('#atlasFaceRetry').click()
         expect(auto_faces.first).to_have_text('剣 検証サーヴァント')
@@ -2343,6 +2346,7 @@ try:
         expect(quick.get_by_label('通常スキル 2 現在')).to_have_value('4')
         expect(quick.get_by_label('通常スキル 2 目標')).to_have_value('10')
         quick.locator('a[data-view="import"]').click()
+        expect(quick.locator('#savedPlanCount')).to_have_text('登録済み 1騎')
         quick.get_by_role('button',name='保存済みの計画で再計算').click()
         expect(quick.locator('#resultData')).to_contain_text('必要QP 1,600')
         saved_totals(16,0,16)
@@ -2351,6 +2355,7 @@ try:
         quick.locator('a[data-view="import"]').click()
         quick.locator('#screenshots').set_input_files(saved_photo('provisional-levels.png',b'after reload'))
         expect(quick.locator('#intakeSummary')).to_have_text('読み取り完了 1枚')
+        expect(quick.locator('#savedPlanCount')).to_be_visible()
         expect(quick.locator('#calculateSavedPlan')).to_be_hidden()
         quick.locator('a[data-view="goals"]').click()
         expect(quick.get_by_label('通常スキル 1 現在')).to_have_value('')
@@ -2683,6 +2688,40 @@ try:
         assert all(method=='GET' and body is None for method,url,body in api_calls),api_calls
         assert not unexpected_external,unexpected_external
         assert not errors,errors
+        counter=b.new_context(viewport={'width':320,'height':740})
+        counter.route('**/*',app_route)
+        plan_page=counter.new_page()
+        plan_page.goto(origin+'/dist/index.html')
+        count=plan_page.locator('#savedPlanCount')
+        recalculate=plan_page.locator('#calculateSavedPlan')
+        expect(plan_page.locator('#pick')).to_be_enabled()
+        expect(count).to_be_hidden()
+        expect(recalculate).to_be_hidden()
+        for servants in [
+            [{**partial_plan['individuals'][0],'individualId':'svt-268','collectionNo':'268'},
+             {**partial_plan['individuals'][0],'individualId':'svt-137','collectionNo':'137'}],
+            [],
+        ]:
+            plan_page.locator('#settings').click()
+            plan_page.once('dialog',lambda dialog:dialog.accept())
+            plan_page.locator('#backupIn').set_input_files(json_input({**empty,'individuals':servants}))
+            expect(plan_page.locator('#settingsStatus')).to_contain_text('計画を読み込みました')
+            expect(plan_page.locator('#saveStatus')).to_have_text('自動保存済み',use_inner_text=False)
+            plan_page.keyboard.press('Escape')
+            for reloaded in (False,True):
+                if reloaded:
+                    plan_page.reload()
+                expect(plan_page.locator('#pick')).to_be_enabled()
+                if servants:
+                    expect(count).to_have_text('登録済み 2騎')
+                    expect(count).to_be_visible()
+                    expect(recalculate).to_be_visible()
+                    assert plan_page.evaluate('document.documentElement.scrollWidth===innerWidth')
+                else:
+                    expect(count).to_be_hidden()
+                    expect(recalculate).to_be_hidden()
+        counter.close()
+        print('PASS saved servant count follows plan imports and reloads and hides when empty')
         print('PASS public desktop/mobile workflow, screenshot isolation, Lv.10 calculation, stock zero, autosave and JSON restore')
         print('Chromium',b.version,'; actual Atlas Academy network NOT tested')
         b.close()
