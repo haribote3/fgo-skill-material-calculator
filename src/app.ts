@@ -87,8 +87,10 @@ const pendingEdits = new Map<string, Reading>();
 let learning = emptyLearning(), plan: Plan = emptyPlan(), result: Result | null = null;
 let stockUpdates = emptyStockUpdateHistory();
 let stockUpdateBatch: {rows: ItemReading[]; images: number; duplicateFiles: number} | undefined;
-const stockUpdateSelection = new Set<string>();
-let stockUpdateBusy = false, stockUpdateSaved = false;
+const newStockUpdateState = () => ({deselected: new Set<string>(), saved: false, message: '', error: false});
+let inlineStockUpdate = newStockUpdateState(), dialogStockUpdate = newStockUpdateState();
+let latestImport = {images: new Set<string>(), duplicateFiles: 0};
+let stockUpdateBusy = false;
 type ReadSkill = {code: string; mode: SkillMode; slot: number; value: number};
 type ReadStock = {id: string; name: string; owned: number};
 type ReadingValues = {skills: ReadSkill[]; stock: ReadStock[]};
@@ -469,6 +471,7 @@ async function reconsider(c: Capture, screen?: keyof typeof types) {
   if (intake)
     return;
   intake = true;
+  if (view === 'review') renderStockUpdate();
   retryingCapture = c;
   captureRetryErrors.delete(c);
   renderCaptures();
@@ -513,16 +516,19 @@ async function reconsider(c: Capture, screen?: keyof typeof types) {
   }
 }
 async function importFiles(files: File[], fromReview: boolean) {
-  if (!ready || intake || !files.length)
+  if (!ready || intake || stockUpdateBusy || !files.length)
     return;
   const status = fromReview ? 'reviewStatus' : 'intakeStatus';
+  latestImport = {images: new Set(), duplicateFiles: 0};
+  inlineStockUpdate = newStockUpdateState();
   intake = true;
+  if (view === 'review') renderStockUpdate();
   renderCaptures();
   el<HTMLButtonElement>('moreScreenshots').disabled = true;
   el<HTMLButtonElement>('quickCalculate').disabled = true;
   el<HTMLButtonElement>('calculate').disabled = true;
   const messages: string[] = [];
-  let added = 0, duplicates = 0, readingsAdded = false;
+  let added = 0, readingsAdded = false;
   try {
     const pack = await refreshVerifiedLearning();
     for (const [i, file] of files.entries()) {
@@ -532,11 +538,12 @@ async function importFiles(files: File[], fromReview: boolean) {
           throw new Error('40 MiBを超えています。');
         const sha = await imageDigest(file);
         if (captures.has(sha)) {
-          duplicates++;
+          latestImport.duplicateFiles++;
           continue;
         }
         const capture = await inspectScreenshot(file, sha, pack, undefined, true, {recoverSkillDigits:true});
         captures.set(sha, capture);
+        latestImport.images.add(sha);
         readingsAdded ||= capture.rows.length > 0;
         matchAtlasFaces(capture.rows);
         added++;
@@ -558,7 +565,7 @@ async function importFiles(files: File[], fromReview: boolean) {
     el<HTMLButtonElement>('moreScreenshots').disabled = false;
     renderCaptures();
     const unresolved = [...captures.values()].filter(c => !c.rows.length).length;
-    setStatus(status, [`${added}枚を追加`, duplicates ? `同じ画像${duplicates}枚を除外` : '', unresolved ? `${unresolved}枚はスクショ取込で確認してください` : '', ...messages].filter(Boolean).join('。'), !!messages.length);
+    setStatus(status, [`${added}枚を追加`, latestImport.duplicateFiles ? `同じ画像${latestImport.duplicateFiles}枚を除外` : '', unresolved ? `${unresolved}枚はスクショ取込で確認してください` : '', ...messages].filter(Boolean).join('。'), !!messages.length);
     if (allRows().some(row => row.screen === 'items')) void readItemNames();
     if (view === 'review')
       showReview();
@@ -671,7 +678,9 @@ function readItemNames(): Promise<void> | undefined {
   if (!pending.length && (itemDirectory.size || !rows.some(row => row.screen === 'items'))) return;
   materialScan = scanItemNames(pending).then(completed => {
     materialScan = undefined;
-    if (completed) return readItemNames();
+    const more = completed ? readItemNames() : undefined;
+    if (!more && view === 'review' && !stockUpdateDialog.open) renderStockUpdate();
+    return more;
   });
   return materialScan;
 }
@@ -746,8 +755,19 @@ async function scanItemNames(pending: ItemReading[], report = (message: string, 
   }
 }
 
-function reviewStockUpdate() {
-  const readings = (stockUpdateBatch?.rows ?? []).flatMap(row => {
+function currentStockBatch() {
+  if (stockUpdateDialog.open) return stockUpdateBatch;
+  const images = [...latestImport.images].flatMap(sha => {
+    const capture = captures.get(sha);
+    return capture?.screen === 'items' ? [capture] : [];
+  });
+  return {images: images.length, duplicateFiles: latestImport.duplicateFiles,
+    rows: images.flatMap(image => image.rows.filter((row): row is ItemReading =>
+      row.screen === 'items' && !excluded.has(row.key)))};
+}
+
+function reviewStockUpdate(rows: ItemReading[] = []) {
+  const readings = rows.flatMap(row => {
     const item = itemDirectory.get(recognizedCode(row));
     if (ignoredItems.has(row) || item && !isSkillMaterial(item)) return [];
     const reliable = !row.countDisagrees && !row.recoveredCount &&
@@ -761,49 +781,92 @@ function reviewStockUpdate() {
 }
 
 function renderStockUpdate() {
-  const {changes, pending, unchanged, unnamed, duplicates} = reviewStockUpdate();
-  const host = el('stockUpdateTable');
-  const summary = stockUpdateBatch ? [
-    `今回の素材スクショ${stockUpdateBatch.images}枚`, `差分${changes.length}件`, `変更なし${unchanged}件`,
-    stockUpdateBatch.duplicateFiles ? `重複画像${stockUpdateBatch.duplicateFiles}枚を除外` : '',
+  const inDialog = stockUpdateDialog.open;
+  const state = inDialog ? dialogStockUpdate : inlineStockUpdate;
+  const content = el('stockUpdateContent');
+  const mount = el(inDialog ? 'stockUpdateDialogMount' : 'stockUpdateInline');
+  if (content.parentElement !== mount) mount.append(content);
+  el('stockUpdateInline').hidden = inDialog;
+  el('inlineStockUpdateTitle').hidden = inDialog;
+
+  const batch = currentStockBatch();
+  const reading = !inDialog && (intake || !!(batch?.images && materialScan));
+  const {changes, pending, unchanged, unnamed, duplicates} = reviewStockUpdate(reading ? [] : batch?.rows);
+  const pendingCount = pending.length + unnamed;
+  const imageCount = batch?.images ?? 0;
+  const images = el('stockUpdateImages');
+  images.hidden = inDialog || reading;
+  images.textContent = `今回の素材画像 ${imageCount}枚`;
+  const summary = reading ? '素材所持数を読み取り中…' : [
+    inDialog && batch ? `今回の素材スクショ${imageCount}枚` : '',
+    inDialog && batch ? `差分${changes.length}件` : '',
+    !inDialog && !imageCount ? '今回の取り込みに素材画像はありません。' : '',
+    !inDialog && imageCount && !changes.length ? pendingCount ? '確認が必要な素材があります。' : '更新する差分はありません。' : '',
+    batch && (inDialog || unchanged) ? `変更なし${unchanged}件` : '',
+    batch?.duplicateFiles ? `重複画像${batch.duplicateFiles}枚を除外` : '',
     duplicates ? `反映済みの読み取り${duplicates}行を除外` : '',
-  ].filter(Boolean).join(' ／ ') : '';
+  ].filter(Boolean).join(' ／ ');
   setStatus('stockUpdateSummary', summary);
+  setStatus('stockUpdateStatus', state.message, state.error);
+
+  const counts = el('stockUpdateCounts');
+  counts.hidden = inDialog || reading || !imageCount;
+  const increased = changes.filter(({before, after}) => before != null && after > before).length;
+  const decreased = changes.filter(({before, after}) => before != null && after < before).length;
+  const registered = changes.length - increased - decreased;
+  counts.replaceChildren(node('li', `増加 ${increased}件`, 'stock-increase'),
+    node('li', `減少 ${decreased}件`, 'stock-decrease'), node('li', `要確認 ${pendingCount}件`, 'stock-pending'));
+  if (registered) counts.append(node('li', `新規 ${registered}件`));
+
+  const host = el('stockUpdateTable');
+  const focused = (document.activeElement as HTMLElement | null)?.dataset.stockId;
   el('stockUpdateSelection').hidden = host.hidden = !changes.length;
   const refreshSelection = () => {
-    const count = changes.filter(({id}) => stockUpdateSelection.has(id)).length;
+    const count = changes.filter(({id}) => !state.deselected.has(id)).length;
     el<HTMLButtonElement>('selectStockUpdates').disabled = stockUpdateBusy || count === changes.length;
     el<HTMLButtonElement>('clearStockUpdates').disabled = stockUpdateBusy || count === 0;
     const apply = el<HTMLButtonElement>('applyStockUpdates');
     apply.hidden = !changes.length;
     apply.disabled = stockUpdateBusy || count === 0;
-    apply.textContent = `${count}件を更新して保存`;
+    apply.textContent = `${inDialog ? '' : '選択した'}${count}件を更新して保存`;
   };
   const boxes = new Map<string, HTMLInputElement>();
   const values = changes.map(({id, before, after}) => {
     const name = nameOf(id, true);
     const check = node('input');
     check.type = 'checkbox';
+    check.id = `stock-update-${id}`;
+    check.dataset.stockId = id;
     check.setAttribute('aria-label', `${name}を更新`);
-    check.checked = stockUpdateSelection.has(id);
+    check.checked = !state.deselected.has(id);
     check.disabled = stockUpdateBusy;
     check.onchange = () => {
-      if (check.checked) stockUpdateSelection.add(id);
-      else stockUpdateSelection.delete(id);
+      if (check.checked) state.deselected.delete(id);
+      else state.deselected.add(id);
       refreshSelection();
     };
     boxes.set(id, check);
+    const label = node('label', name);
+    label.htmlFor = check.id;
     const delta = before == null ? '新規' : numberFormat.format(Math.abs(after - before));
-    return [check, name, before == null ? '未入力' : fmt(before), fmt(after), before == null ? delta : `${after > before ? '+' : '−'}${delta}`];
+    const change = before == null ? node('span', delta) :
+      node('span', `${after > before ? '+' : '−'}${delta}`, after > before ? 'stock-increase' : 'stock-decrease');
+    return [check, label, before == null ? '未入力' : fmt(before), fmt(after), change];
   });
-  const grid = table(['選択', '素材名', '保存値', '新しい値', '増減'], values);
+  const grid = table(['選択', '素材名', '保存値', '読取値', '増減'], values,
+    ['stock-check', 'stock-name', 'stock-before', 'stock-after', 'stock-delta']);
+  // The narrow layout changes the display of table rows. Keep their roles in Safari.
+  grid.setAttribute('role', 'table');
   grid.setAttribute('aria-label', '所持数の差分');
+  for (const [selector, role] of [['thead,tbody', 'rowgroup'], ['tr', 'row'], ['th', 'columnheader'], ['td', 'cell']])
+    for (const cell of grid.querySelectorAll(selector)) cell.setAttribute('role', role);
   host.replaceChildren(grid);
+  if (focused && !stockUpdateBusy) boxes.get(focused)?.focus({preventScroll: true});
   const selectAll = (checked: boolean) => {
-    stockUpdateSelection.clear();
     for (const [id, input] of boxes) {
       input.checked = checked;
-      if (checked) stockUpdateSelection.add(id);
+      if (checked) state.deselected.delete(id);
+      else state.deselected.add(id);
     }
     refreshSelection();
   };
@@ -811,26 +874,37 @@ function renderStockUpdate() {
   el<HTMLButtonElement>('clearStockUpdates').onclick = () => selectAll(false);
   refreshSelection();
 
-  const pendingCount = pending.length + unnamed;
   el('stockUpdatePending').hidden = !pendingCount;
   el('stockUpdatePendingSummary').textContent = `要確認 ${pendingCount}件`;
-  el('stockUpdatePendingList').replaceChildren(...pending.map(({id, counts}) => node('li', `${nameOf(id, true)}　${
-    counts.length > 1 ? `画像間で不一致（${counts.map(count => fmt(count)).join(' ／ ')}）` : '未読・候補のみの画像あり'}`)),
-    ...(unnamed ? [node('li', `素材名が未確定 ${unnamed}行`)] : []));
+  el('stockUpdatePendingList').replaceChildren(...pending.map(({id, counts}) => {
+    const item = node('li');
+    item.append(node('strong', nameOf(id, true)), node('span',
+      counts.length > 1 ? `画像間で不一致（${counts.map(count => fmt(count)).join(' ／ ')}）` : '所持数が未読、または候補のみ'));
+    return item;
+  }), ...(unnamed ? [node('li', `素材名が未確定 ${unnamed}行`)] : []));
   const undo = el<HTMLButtonElement>('undoStockUpdate');
   undo.hidden = !stockUpdates.last.length;
-  undo.disabled = stockUpdateBusy;
+  undo.disabled = stockUpdateBusy || reading;
   const recalculate = el<HTMLButtonElement>('calculateStockUpdate');
-  recalculate.hidden = !stockUpdateSaved || !(plan.individuals.length || allRows().some(row => row.screen !== 'items' && recognizedCode(row)));
-  recalculate.disabled = stockUpdateBusy || calculating;
+  const canCalculate = plan.individuals.length || allRows().some(row => row.screen !== 'items' && recognizedCode(row));
+  recalculate.hidden = !state.saved || inDialog && !canCalculate;
+  recalculate.disabled = stockUpdateBusy || reading || calculating || !canCalculate;
+  recalculate.textContent = inDialog ? '更新後の所持数で再計算' : '再計算';
+  if (!recalculate.hidden && !canCalculate) recalculate.title = '育成目標にサーヴァントを追加すると計算できます。';
+  else recalculate.removeAttribute('title');
   for (const id of ['pickStockUpdate', 'closeStockUpdate']) el<HTMLButtonElement>(id).disabled = stockUpdateBusy;
+}
+
+function stockUpdateStatus(state: typeof inlineStockUpdate, message: string, error = false) {
+  state.message = message;
+  state.error = error;
+  setStatus('stockUpdateStatus', message, error);
 }
 
 async function readStockUpdateBatch(files: File[]) {
   if (!files.length || !stockUpdateDialog.open || stockUpdateBusy) return;
   stockUpdateBusy = true;
-  stockUpdateSaved = false;
-  stockUpdateSelection.clear();
+  dialogStockUpdate = newStockUpdateState();
   stockUpdateBatch = undefined;
   const batch = {rows: [] as ItemReading[], images: 0, duplicateFiles: 0};
   const seen = new Set<string>();
@@ -839,7 +913,7 @@ async function readStockUpdateBatch(files: File[]) {
   try {
     const pack = await refreshVerifiedLearning();
     for (const [index, file] of files.entries()) {
-      setStatus('stockUpdateStatus', `素材画像を読み取り中 ${index + 1} / ${files.length}`);
+      stockUpdateStatus(dialogStockUpdate, `素材画像を読み取り中 ${index + 1} / ${files.length}`);
       try {
         if (file.size > 40 * 1024 * 1024) throw new Error('40 MiBを超えています。');
         const sha = await imageDigest(file);
@@ -855,14 +929,13 @@ async function readStockUpdateBatch(files: File[]) {
     }
     if (batch.rows.length) {
       await materialScan?.catch(() => {});
-      const complete = await scanItemNames(pendingItemNames(batch.rows), message => setStatus('stockUpdateStatus', message), () => {});
+      const complete = await scanItemNames(pendingItemNames(batch.rows), message => stockUpdateStatus(dialogStockUpdate, message), () => {});
       if (!complete) errors.push('素材名の照合が一部完了しませんでした。');
     }
     stockUpdateBatch = batch;
-    for (const {id} of reviewStockUpdate().changes) stockUpdateSelection.add(id);
-    setStatus('stockUpdateStatus', errors.join(' '), !!errors.length);
+    stockUpdateStatus(dialogStockUpdate, errors.join(' '), !!errors.length);
   } catch (error) {
-    setStatus('stockUpdateStatus', `読み取れませんでした。${errorText(error)}`, true);
+    stockUpdateStatus(dialogStockUpdate, `読み取れませんでした。${errorText(error)}`, true);
   } finally {
     stockUpdateBusy = false;
     renderStockUpdate();
@@ -870,18 +943,20 @@ async function readStockUpdateBatch(files: File[]) {
 }
 
 async function saveStockUpdate(undo = false) {
-  if (stockUpdateBusy) return;
+  const inDialog = stockUpdateDialog.open;
+  if (stockUpdateBusy || !inDialog && (intake || currentStockBatch()?.images && materialScan)) return;
+  const state = inDialog ? dialogStockUpdate : inlineStockUpdate;
   const originalPlan = plan;
-  const review = reviewStockUpdate();
+  const review = reviewStockUpdate(currentStockBatch()?.rows);
   const changes = undo ? stockUpdates.last.filter(change => plan.stock[change.id] === change.after) :
-    review.changes.filter(change => stockUpdateSelection.has(change.id));
+    review.changes.filter(change => !state.deselected.has(change.id));
   if (!changes.length) {
-    if (undo) setStatus('stockUpdateStatus', '更新後に所持数が変更されました。取り消せる項目はありません。', true);
+    if (undo) stockUpdateStatus(state, '更新後に所持数が変更されました。取り消せる項目はありません。', true);
     return;
   }
   const skipped = undo ? stockUpdates.last.length - changes.length : 0;
   stockUpdateBusy = true;
-  setStatus('stockUpdateStatus', '所持数を保存中…');
+  stockUpdateStatus(state, '所持数を保存中…');
   renderStockUpdate();
   try {
     await enqueueSave(async () => {
@@ -892,19 +967,18 @@ async function saveStockUpdate(undo = false) {
       const history = stockUpdateHistory(stockUpdates, changes, undo, review.matched);
       await writePlan(draft, undefined, history);
       if (plan !== originalPlan) return;
-      patchStock(plan.stock, changes, undo);
+      patchStock(plan.stock, changes.filter(change => plan.stock[change.id] === (undo ? change.after : change.before)), undo);
       stockUpdates = history;
       for (const {id} of changes) {
         stockOverrides.add(id);
-        stockUpdateSelection.delete(id);
       }
-      stockUpdateSaved = true;
+      state.saved = true;
       invalidateCalculation('所持数が変更されました。もう一度計算してください。');
     });
     const message = undo ? `${changes.length}件の所持数を更新前に戻しました。` : `${changes.length}件の所持数を保存しました。`;
-    setStatus('stockUpdateStatus', skipped ? `${message} 更新後に編集した${skipped}件はそのままです。` : message);
+    stockUpdateStatus(state, skipped ? `${message} 更新後に編集した${skipped}件はそのままです。` : message);
   } catch (error) {
-    setStatus('stockUpdateStatus', `所持数を保存できませんでした。${errorText(error)}`, true);
+    stockUpdateStatus(state, `所持数を保存できませんでした。${errorText(error)}`, true);
   } finally {
     stockUpdateBusy = false;
     renderStockUpdate();
@@ -1119,7 +1193,7 @@ function renderReview() {
   const reviewed = updateReviewTabs(rows, reviewKind);
   const root = el('reviewTable');
   const items = reviewKind === 'items', stats = reviewKind === 'normal' || reviewKind === 'append';
-  el('reviewStockUpdate').hidden = !items;
+  if (!stockUpdateDialog.open) renderStockUpdate();
   el('itemNameStatus').hidden = !items || !el('itemNameStatus').textContent;
   renderFaceStatus();
   const count = stats ? slotCount[reviewKind as SkillMode] : 0;
@@ -1754,7 +1828,7 @@ async function runCalculation(fromReview = false) {
   }
   finally {
     calculating = false;
-    if (stockUpdateDialog.open) renderStockUpdate();
+    if (stockUpdateDialog.open || view === 'review') renderStockUpdate();
     if (started !== revision && view === 'results') {
       setStatus('calculationStatus', '入力が変更されました。もう一度計算してください。');
       renderResults();
@@ -2030,9 +2104,9 @@ function renderResults() {
 picks.onchange = () => { const files = [...(picks.files ?? [])]; picks.value = ''; void importFiles(files, nextPickerReview); };
 on('pick', 'click', () => chooseFiles());
 for (const action of document.querySelectorAll<HTMLButtonElement>('[data-stock-update]')) action.onclick = () => {
-  if (!ready || intake || stockUpdateDialog.open) return;
-  renderStockUpdate();
+  if (!ready || intake || stockUpdateBusy || stockUpdateDialog.open) return;
   stockUpdateDialog.showModal();
+  renderStockUpdate();
   if (!stockUpdateBatch && !stockUpdates.last.length) stockUpdateFiles.click();
 };
 on('pickStockUpdate', 'click', () => stockUpdateFiles.click());
@@ -2042,12 +2116,14 @@ stockUpdateFiles.onchange = () => {
   void readStockUpdateBatch(files);
 };
 on('closeStockUpdate', 'click', () => stockUpdateDialog.close());
+stockUpdateDialog.addEventListener('close', () => { if (!stockUpdateDialog.open) renderStockUpdate(); });
 stockUpdateDialog.addEventListener('cancel', event => { if (stockUpdateBusy) event.preventDefault(); });
 on('applyStockUpdates', 'click', () => void saveStockUpdate());
 on('undoStockUpdate', 'click', () => void saveStockUpdate(true));
 on('calculateStockUpdate', 'click', () => {
-  stockUpdateDialog.close();
-  void runCalculation();
+  const inDialog = stockUpdateDialog.open;
+  if (inDialog) stockUpdateDialog.close();
+  void runCalculation(!inDialog);
 });
 on('calculateSavedPlan', 'click', () => {
   if (!ready || captures.size || intake || !plan.individuals.length) return;
@@ -2220,9 +2296,8 @@ on('backupIn', 'change', async () => {
     plan = next;
     stockUpdates = emptyStockUpdateHistory();
     stockUpdateBatch = undefined;
-    stockUpdateSelection.clear();
-    stockUpdateSaved = false;
-    setStatus('stockUpdateStatus', '');
+    inlineStockUpdate = newStockUpdateState();
+    dialogStockUpdate = newStockUpdateState();
     resetGoalFilters();
     scopeChoice = 'auto';
     savedScope = undefined;
@@ -2246,9 +2321,9 @@ on('deleteSaved', 'click', () => {
   plan = emptyPlan();
   stockUpdates = emptyStockUpdateHistory();
   stockUpdateBatch = undefined;
-  stockUpdateSelection.clear();
-  stockUpdateSaved = false;
-  setStatus('stockUpdateStatus', '');
+  latestImport = {images: new Set(), duplicateFiles: 0};
+  inlineStockUpdate = newStockUpdateState();
+  dialogStockUpdate = newStockUpdateState();
   resetGoalFilters();
   scopeChoice = 'auto';
   savedScope = undefined;

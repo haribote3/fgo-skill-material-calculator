@@ -710,6 +710,52 @@ dialog .row-actions {
 #stockUpdateDialog {
   width: min(760px,calc(100vw - 1.25rem));
 }
+#stockUpdateInline {
+  margin-bottom: 1rem;
+  padding: 1rem 1.15rem;
+  border: 1px solid var(--line);
+  border-radius: 20px;
+  background: var(--surface-low);
+}
+.stock-update-heading {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: .25rem .85rem;
+}
+.stock-update-heading h2 {
+  font-size: 1.2rem;
+  margin: 0;
+}
+.stock-update-images {
+  margin: 0;
+  color: var(--muted);
+  font-size: .875rem;
+}
+#stockUpdateSummary {
+  margin: .45rem 0;
+}
+.stock-update-counts {
+  display: flex;
+  flex-wrap: wrap;
+  gap: .4rem;
+  padding: 0;
+  margin: .65rem 0 .85rem;
+  list-style: none;
+}
+.stock-update-counts li {
+  padding: .22rem .65rem;
+  border-radius: 999px;
+  background: var(--surface-container);
+  font-size: .85rem;
+  font-weight: 650;
+}
+.stock-increase { color: #176347; }
+.stock-decrease { color: #a02b28; }
+.stock-pending { color: #76520a; }
+.stock-update-counts .stock-increase { background: #dcefe6; }
+.stock-update-counts .stock-decrease { background: #f8e3e2; }
+.stock-update-counts .stock-pending { background: #f6ebd2; }
 #stockUpdateTable {
   max-height: 44dvh;
   overflow: auto;
@@ -720,14 +766,95 @@ dialog .row-actions {
   background: var(--surface-high);
 }
 #stockUpdateTable :is(th,td) {
-  padding: .55rem .45rem;
+  padding: .55rem .7rem;
+  overflow-wrap: anywhere;
 }
-#stockUpdateTable td:not(:nth-child(2)) {
+#stockUpdateTable .stock-check {
+  width: 3.6rem;
+  text-align: center;
+}
+#stockUpdateTable input {
+  width: 1.15rem;
+  height: 1.15rem;
+  margin: 0;
+  vertical-align: middle;
+  accent-color: var(--primary);
+  cursor: pointer;
+}
+#stockUpdateTable :is(.stock-before,.stock-after,.stock-delta) {
+  width: 16%;
   font-variant-numeric: tabular-nums;
-  white-space: nowrap;
+  text-align: right;
 }
+.stock-name label,.stock-delta { font-weight: 650; }
+.stock-name label { color: inherit; cursor: pointer; }
 #stockUpdatePending {
-  margin-top: .65rem;
+  margin-top: .75rem;
+}
+#stockUpdatePending h3 {
+  margin: 0 0 .25rem;
+  font-size: .875rem;
+  color: #76520a;
+}
+#stockUpdatePendingList {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  font-size: .875rem;
+  max-height: 11rem;
+  overflow: auto;
+}
+#stockUpdatePendingList li {
+  display: flex;
+  flex-wrap: wrap;
+  column-gap: .75rem;
+  padding: .3rem 0;
+}
+#stockUpdatePendingList span { color: var(--muted); }
+.stock-update-actions { margin: .65rem 0 0; }
+.stock-update-actions:not(:has(> :not([hidden]))) { display: none; }
+#stockUpdateSelection { margin: 0; }
+@media (max-width: 640px) {
+  #stockUpdateInline { padding: .8rem; }
+  #stockUpdateInline #stockUpdateTable { max-height: 52dvh; }
+  #stockUpdateInline #stockUpdateTable table {
+    display: block;
+    min-width: 0;
+  }
+  #stockUpdateInline #stockUpdateTable thead {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+  }
+  #stockUpdateInline #stockUpdateTable tbody { display: block; }
+  #stockUpdateInline #stockUpdateTable tr {
+    display: grid;
+    grid-template-columns: 2.15rem minmax(0,max-content) minmax(0,1fr) minmax(0,25%);
+    column-gap: .3rem;
+    align-items: center;
+    padding: .55rem .55rem .55rem .25rem;
+    border-bottom: 1px solid var(--line);
+  }
+  #stockUpdateInline #stockUpdateTable tr:last-child { border-bottom: 0; }
+  #stockUpdateInline #stockUpdateTable td {
+    width: auto;
+    padding: 0;
+    border: 0;
+    text-align: left;
+  }
+  #stockUpdateInline .stock-check {
+    grid-column: 1;
+    grid-row: 1 / span 2;
+    justify-self: center;
+  }
+  #stockUpdateInline .stock-name { grid-column: 2 / -1; }
+  #stockUpdateInline .stock-before { grid-column: 2; }
+  #stockUpdateInline .stock-before::after { content: " →"; }
+  #stockUpdateInline .stock-after { grid-column: 3; }
+  #stockUpdateInline #stockUpdateTable .stock-delta { text-align: right; }
+  #stockUpdateInline .stock-update-actions > button { width: 100%; }
 }
 dialog hr {
   border: 0;

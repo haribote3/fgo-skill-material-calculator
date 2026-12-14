@@ -41,6 +41,31 @@
       </section>
       <section id="review" class="view" aria-labelledby="reviewTitle" hidden>
         <div class="heading review-heading"><h1 id="reviewTitle">読み取り結果</h1><button id="moreScreenshots" class="quiet" type="button">スクショを追加</button></div>
+        <section id="stockUpdateInline" aria-labelledby="inlineStockUpdateTitle">
+          <div id="stockUpdateContent">
+            <div class="stock-update-heading">
+              <h2 id="inlineStockUpdateTitle">素材所持数の更新</h2>
+              <p id="stockUpdateImages" class="stock-update-images"></p>
+            </div>
+            <p id="stockUpdateSummary" class="status" aria-live="polite"></p>
+            <ul id="stockUpdateCounts" class="stock-update-counts" hidden></ul>
+            <div id="stockUpdateTable" class="table-panel" role="region" aria-label="素材所持数の差分一覧" tabindex="0" hidden></div>
+            <div id="stockUpdatePending" hidden>
+              <h3 id="stockUpdatePendingSummary"></h3>
+              <ul id="stockUpdatePendingList"></ul>
+            </div>
+            <p id="stockUpdateStatus" class="status" role="status"></p>
+            <div class="row-actions stock-update-actions">
+              <div id="stockUpdateSelection" class="row-actions" hidden>
+                <button id="selectStockUpdates" class="text-button" type="button">全選択</button>
+                <button id="clearStockUpdates" class="text-button" type="button">全解除</button>
+              </div>
+              <button id="applyStockUpdates" type="button" hidden>選択した所持数を更新</button>
+              <button id="undoStockUpdate" class="quiet" type="button" hidden>直前の更新を取り消す</button>
+              <button id="calculateStockUpdate" class="secondary" type="button" hidden>更新後の所持数で再計算</button>
+            </div>
+          </div>
+        </section>
         <div class="review-calculation">
           <label class="label-wrap scope-select"><span>計算対象</span><select id="reviewScope"><option value="auto">自動</option><option value="normal">通常スキルのみ</option><option value="append">アペンドスキルのみ</option><option value="both">通常スキルとアペンドスキル</option></select></label>
           <button id="quickCalculate" type="button" disabled>Lv.10で計算</button>
@@ -59,7 +84,6 @@
         <div class="review-filters">
           <p id="reviewCounts"></p>
           <label class="filter-check"><input type="checkbox" id="reviewOnlyPending" aria-controls="reviewTable">要確認だけ表示</label>
-          <button id="reviewStockUpdate" class="quiet" data-stock-update type="button" hidden>素材所持数を更新</button>
         </div>
         <p id="reviewUpdates" class="review-updates" role="status" hidden></p>
         <div id="reviewTable" class="table-panel"></div>
@@ -110,19 +134,7 @@
       <button id="pickStockUpdate" class="secondary" type="button">新しい素材スクショを選ぶ</button>
       <input id="stockUpdateFiles" type="file" accept="image/png,image/jpeg,image/webp" multiple hidden>
     </div>
-    <p id="stockUpdateSummary" class="status"></p>
-    <div id="stockUpdateSelection" class="row-actions" hidden>
-      <button id="selectStockUpdates" class="text-button" type="button">全選択</button>
-      <button id="clearStockUpdates" class="text-button" type="button">全解除</button>
-    </div>
-    <div id="stockUpdateTable" class="table-panel" hidden></div>
-    <details id="stockUpdatePending" hidden><summary id="stockUpdatePendingSummary"></summary><ul id="stockUpdatePendingList"></ul></details>
-    <p id="stockUpdateStatus" class="status" role="status"></p>
-    <div class="row-actions">
-      <button id="applyStockUpdates" type="button" hidden>選択した所持数を更新</button>
-      <button id="undoStockUpdate" class="quiet" type="button" hidden>直前の更新を取り消す</button>
-      <button id="calculateStockUpdate" class="secondary" type="button" hidden>更新後の所持数で再計算</button>
-    </div>
+    <div id="stockUpdateDialogMount"></div>
   </dialog>
   <dialog id="rowEditor" aria-labelledby="editorTitle">
     <form id="editForm">

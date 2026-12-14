@@ -2071,7 +2071,10 @@ try:
                     capture.rows.length=1;
                     Object.assign(capture.rows[0],{code:'',suggestedCode:'701',count:0,icon:undefined});
                 }
+                if (file.name==='stock-update-a.png' && window.holdStockRead)
+                    await new Promise(resolve=>{window.finishStockRead=resolve;});
                 const update={
+                    'stock-pending-only.png': [['7101',null]],
                     'stock-update-a.png': [['701',4],['7030',2],['7020',0],['7001',100],['7101',null,2],['7021',5]],
                     'stock-update-b.png': [['7021',8],['7022',9],['7023',8,8,true],['7024',9],['',17],['701',4]],
                     'stock-equal-a.png': [['7001',100],['701',4],['7024',9]],
@@ -2485,21 +2488,40 @@ try:
 
         upload_a=saved_photo('stock-update-a.png',b'current stock a',material_image)
         upload_b=saved_photo('stock-update-b.png',b'current stock b',material_image)
+        quick.locator('a[data-view="review"]').click()
+        inline_stock=quick.get_by_role('region',name='素材所持数の更新')
+        expect(quick.locator('[data-kind="servant"]')).to_have_attribute('aria-pressed','true')
+        pending_only=saved_photo('stock-pending-only.png',b'pending only',material_image)
+        quick.locator('#screenshots').set_input_files(pending_only)
+        expect(inline_stock.locator('#stockUpdateSummary')).to_contain_text('確認が必要な素材があります。')
+        expect(inline_stock.get_by_role('button',name='更新して保存')).to_have_count(0)
+        quick.evaluate('window.holdStockRead=true')
         with quick.expect_file_chooser() as update_picker:
-            quick.get_by_role('button',name='素材所持数を更新').click()
+            quick.get_by_role('button',name='スクショを追加').click()
         update_picker.value.set_files([upload_a,{**upload_a,'name':'duplicate-stock.png'},upload_b])
+        expect(inline_stock.locator('#stockUpdateSummary')).to_have_text('素材所持数を読み取り中…')
+        quick.wait_for_function('typeof window.finishStockRead === "function"')
+        quick.evaluate('window.holdStockRead=false; window.finishStockRead()')
         stock_dialog=quick.get_by_role('dialog',name='素材所持数の更新')
-        summary=stock_dialog.locator('#stockUpdateSummary')
-        expect(summary).to_contain_text('今回の素材スクショ2枚 ／ 差分5件 ／ 変更なし1件')
+        stock_panel=inline_stock
+        summary=stock_panel.locator('#stockUpdateSummary')
+        expect(stock_panel.locator('#stockUpdateImages')).to_have_text('今回の素材画像 2枚')
+        expect(stock_panel.locator('#stockUpdateCounts')).to_have_text('増加 2件減少 2件要確認 4件新規 1件')
         expect(summary).to_contain_text('重複画像1枚を除外')
-        expect(stock_dialog.locator('#stockUpdatePendingSummary')).to_have_text('要確認 4件')
-        stock_dialog.locator('#stockUpdatePendingSummary').click()
-        expect(stock_dialog.locator('#stockUpdatePendingList')).to_contain_text('画像間で不一致（5 ／ 8）')
-        expect(stock_dialog.locator('#stockUpdatePendingList')).to_contain_text('セイバーモニュメント')
-        expect(stock_dialog.locator('#stockUpdatePendingList')).to_contain_text('桁欠け疑いの素材')
-        expect(stock_dialog.locator('#stockUpdatePendingList')).to_contain_text('素材名が未確定 1行')
+        expect(stock_panel.locator('#stockUpdatePendingSummary')).to_be_visible()
+        expect(stock_panel.locator('#stockUpdatePendingList')).to_contain_text('画像間で不一致（5 ／ 8）')
+        expect(stock_panel.locator('#stockUpdatePendingList')).to_contain_text('セイバーモニュメント')
+        expect(stock_panel.locator('#stockUpdatePendingList')).to_contain_text('桁欠け疑いの素材')
+        expect(stock_panel.locator('#stockUpdatePendingList')).to_contain_text('素材名が未確定 1行')
+        expect(stock_dialog).to_have_count(0)
+        for width in (1200,375,320):
+            quick.set_viewport_size({'width':width,'height':880})
+            assert inline_stock.locator('#stockUpdateTable').evaluate('el => el.scrollWidth === el.clientWidth')
+            assert quick.evaluate('document.documentElement.scrollWidth===innerWidth')
+        quick.locator('[data-kind="normal"]').click()
+        expect(inline_stock.locator('#stockUpdateImages')).to_have_text('今回の素材画像 2枚')
         def stock_change(label):
-            return stock_dialog.get_by_role('row').filter(has=quick.get_by_role('cell',name=label,exact=True))
+            return stock_panel.get_by_role('row').filter(has=quick.get_by_role('cell',name=label,exact=True))
         expect(stock_change('架空の素材').locator('td').nth(2)).to_have_text('1')
         expect(stock_change('架空の素材').locator('td').nth(3)).to_have_text('4')
         expect(stock_change('架空の素材').locator('td').nth(4)).to_have_text('+3')
@@ -2508,32 +2530,34 @@ try:
         expect(stock_change('登録前の素材').locator('td').nth(4)).to_have_text('新規')
         expect(stock_change('セイバーピース')).to_have_count(0)
         assert stored_readings()['stock']==initial_stock
-        stock_dialog.get_by_role('button',name='全解除').click()
-        expect(stock_dialog.get_by_role('button',name='0件を更新して保存')).to_be_disabled()
-        stock_dialog.get_by_role('button',name='全選択').click()
-        stock_dialog.get_by_role('checkbox',name='今回は選択しない素材を更新').uncheck()
-        apply_stock=stock_dialog.get_by_role('button',name='4件を更新して保存')
-        undo_stock=stock_dialog.get_by_role('button',name='直前の更新を取り消す')
+        stock_panel.get_by_role('button',name='全解除').click()
+        expect(stock_panel.get_by_role('button',name='0件を更新して保存')).to_be_disabled()
+        stock_panel.get_by_role('button',name='全選択').click()
+        stock_panel.get_by_role('checkbox',name='今回は選択しない素材を更新').uncheck()
+        apply_stock=stock_panel.get_by_role('button',name='選択した4件を更新して保存')
+        undo_stock=stock_panel.get_by_role('button',name='直前の更新を取り消す')
 
         def abort_stock_save(action):
             quick.evaluate('window.holdNextWorkflowWrite=true; window.finishWorkflowWrite=undefined;')
             action.click()
             quick.wait_for_function('typeof window.finishWorkflowWrite === "function"')
             quick.evaluate('window.finishWorkflowWrite(false)')
-            expect(stock_dialog.locator('#stockUpdateStatus')).to_contain_text('所持数を保存できませんでした')
+            expect(stock_panel.locator('#stockUpdateStatus')).to_contain_text('所持数を保存できませんでした')
         abort_stock_save(apply_stock)
         assert stored_readings()['stock']==initial_stock
-        stock_dialog.get_by_role('button',name='閉じる').click()
-        quick.locator('#openReview').click()
-        quick.locator('#quickCalculate').click()
-        saved_totals(3,1,2)
-        quick.get_by_role('button',name='素材所持数を更新').click()
-        expect(stock_dialog.get_by_role('checkbox',name='今回は選択しない素材を更新')).not_to_be_checked()
+        quick.locator('[data-kind="append"]').click()
+        expect(stock_panel.get_by_role('checkbox',name='今回は選択しない素材を更新')).not_to_be_checked()
         apply_stock.click()
-        expect(stock_dialog.locator('#stockUpdateStatus')).to_have_text('4件の所持数を保存しました。')
+        expect(stock_panel.locator('#stockUpdateStatus')).to_have_text('4件の所持数を保存しました。')
+        expect(undo_stock).to_be_visible()
         expected_stock={**initial_stock,'701':4,'7030':2,'7020':0,'7022':9}
         assert stored_readings()['stock']==expected_stock
-        stock_dialog.get_by_role('button',name='更新後の所持数で再計算').click()
+        undo_stock.click()
+        expect(stock_panel.locator('#stockUpdateStatus')).to_have_text('4件の所持数を更新前に戻しました。')
+        assert stored_readings()['stock']==initial_stock
+        apply_stock.click()
+        expect(stock_panel.locator('#stockUpdateStatus')).to_have_text('4件の所持数を保存しました。')
+        stock_panel.get_by_role('button',name='再計算').click()
         saved_totals(3,4,0)
         expect(quick.get_by_label('架空の銀素材の所持数')).to_have_value('2')
         expect(quick.get_by_label('架空の金素材の所持数')).to_have_value('0')
@@ -2545,7 +2569,10 @@ try:
         saved_totals(3,4,0)
         assert stored_readings()['stock']==expected_stock
         quick.get_by_role('button',name='素材所持数を更新').click()
+        stock_panel=stock_dialog
+        undo_stock=stock_dialog.get_by_role('button',name='直前の更新を取り消す')
         expect(undo_stock).to_be_visible()
+        summary=stock_dialog.locator('#stockUpdateSummary')
         newer=saved_photo('stock-update-new.png',b'newer stock',material_image)
         stock_dialog.locator('#stockUpdateFiles').set_input_files([upload_a,newer])
         expect(summary).to_contain_text('反映済みの読み取り4行を除外')
@@ -2586,6 +2613,11 @@ try:
         expect(summary).to_contain_text('差分0件')
         assert stored_readings()['stock']=={**initial_stock,'7001':80,'701':4,'7024':9}
         print('PASS matched stock stays excluded after a decrease while deselected changes remain available')
+        stock_dialog.get_by_role('button',name='閉じる').click()
+        no_difference=saved_photo('stock-equal-b.png',b'already the same',material_image)
+        quick.locator('#screenshots').set_input_files(no_difference)
+        quick.locator('a[data-view="review"]').click()
+        expect(inline_stock.locator('#stockUpdateSummary')).to_contain_text('更新する差分はありません。')
         quick_workflow.close()
         print('PASS stock update previews, isolated batches, partial apply, durable undo, failed saves and recalculation')
 
