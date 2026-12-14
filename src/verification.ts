@@ -8,7 +8,7 @@ import { atlasFaceCacheReady, atlasFaceGalleryInWorker } from './atlas-face-gall
 import { reviewInWorker, smallReading } from './review-work.js';
 import { loadAtlasClassIcons } from './servant-class.js';
 import { itemCountTemplateVersion } from './item-count-templates.js';
-import { normalizeServantQuery, servantSearchDirectory } from './servant-search.js';
+import { normalizeServantQuery, servantSearchDirectory, unknownServantClass } from './servant-search.js';
 import { AtlasData, servantDisplayName, type NamedEntry } from './workflow-data.js';
 import { emptyLearning, inspectScreenshot, type Capture } from './workflow-images.js';
 import { learnVerifiedCapture, readVerificationFaces } from './verification-learning.js';
@@ -60,8 +60,8 @@ const pendingScreens = new Set<string>();
 const blankStarts = new Set<string>();
 const drafts = new WeakMap<Answer, Map<string, CardDraft>>();
 const names = new Map<string, string>();
-const servantClasses = new Map<string, string>();
-const servantEntries = new Map<string, NamedEntry>();
+let servantMaster: NamedEntry[] = [];
+const atlasServants = new Map<string, NamedEntry>();
 let servantSearch = servantSearchDirectory([]);
 const materialNames = new Map<string, string>();
 const materialChoiceLabels = new Map<string, string>();
@@ -422,10 +422,9 @@ function pictureCard(row: Capture['rows'][number], bounds: CardAnswer['bounds'],
       Number.isSafeInteger(quantityInputValue(quantity.value)) : slots.every(slot => skillInputValue(slot.value) != null));
     if (confirm) confirm.hidden = !complete;
     fix.classList.toggle('audit-needs-repair', !prefill || !complete);
-    const klass = !item && currentId ? servantClasses.get(currentId) : undefined;
-    const displayName = label ? [klass, label].filter(Boolean).join(' ') : '';
+    const displayName = item ? label : currentId ? servantSearch.entry(currentId)?.label ?? '' : '';
     overviewName.textContent = rejected.checked ? 'カードではない' : displayName ||
-      (identified ? `No.${currentId}` : item ? '素材名を確認' : 'サーヴァント名を確認');
+      (identified ? `${item ? '' : unknownServantClass + ' '}No.${currentId}` : item ? '素材名を確認' : 'サーヴァント名を確認');
     overviewValues.replaceChildren();
     if (rejected.checked) return;
     const values = item ? [quantityInputValue(quantity.value)] : slots.map(slot => skillInputValue(slot.value));
@@ -596,11 +595,15 @@ function pictureCard(row: Capture['rows'][number], bounds: CardAnswer['bounds'],
       name.toggleAttribute('data-suggested', Boolean(currentId && prefill && !nameEdited));
     }
     if (queued) {
-      const options = candidateIds(row).filter(id => knownNames.has(id)).map(id => [id, knownNames.get(id)!] as const);
+      const options = candidateIds(row).flatMap(id => {
+        const entry = item ? undefined : servantSearch.entry(id);
+        const text = item ? knownNames.get(id) : entry?.label;
+        return text ? [[id, text, entry?.name] as const] : [];
+      });
       const signature = JSON.stringify(options);
       if (signature !== visibleIds) {
         visibleIds = signature;
-        namesFound.replaceChildren(...options.map(([id, text]) => {
+        namesFound.replaceChildren(...options.map(([id, text, official]) => {
           const option = candidateButton(text, () => {
             currentId = id;
             if (!item) {
@@ -609,7 +612,7 @@ function pictureCard(row: Capture['rows'][number], bounds: CardAnswer['bounds'],
               refreshSearchChoices();
             }
             nameEdited = true;
-            name.value = item ? text : `${id} ${text}`;
+            name.value = item ? text : `${id} ${official}`;
             name.setCustomValidity('');
             delete name.dataset.suggested;
             save({id});
@@ -632,7 +635,7 @@ function pictureCard(row: Capture['rows'][number], bounds: CardAnswer['bounds'],
         const candidates = levelCandidates?.[i];
         return candidates?.length ? `要確認（${candidates.join('・')}）` : level === null ? '読めませんでした' : levelText(level);
       });
-      readout.textContent = `読み取り結果　${suggestedId ? `No.${suggestedId} ${names.get(suggestedId) ?? ''}`.trim() : 'サーヴァント名を読めませんでした'}　${levels.join(' / ')}`;
+      readout.textContent = `読み取り結果　${suggestedId ? (servantSearch.entry(suggestedId)?.label ?? `${unknownServantClass} No.${suggestedId}`) : 'サーヴァント名を読めませんでした'}　${levels.join(' / ')}`;
     }
   }
   editor.append(identity);
@@ -1039,15 +1042,12 @@ async function readFaceGallery() {
     const faces = await atlasFaceGalleryInWorker(({people}) => {
       for (const entry of people ?? []) {
         const {id, name, classLabel} = entry;
-        if (!servantEntries.has(id)) servantEntries.set(id, entry);
+        atlasServants.set(id, entry);
         if (!names.has(id)) names.set(id, servantDisplayName({id, name}));
-        if (classLabel) {
-          atlasClasses[id] = classLabel;
-          servantClasses.set(id, classLabel);
-        }
+        if (classLabel) atlasClasses[id] = classLabel;
       }
     }, request.signal);
-    servantSearch = servantSearchDirectory(servantEntries.values());
+    servantSearch = servantSearchDirectory(servantMaster, atlasServants.values());
     if (!faces.missing && typeof BroadcastChannel !== 'undefined') {
       const cacheReady = new BroadcastChannel(atlasFaceCacheReady);
       cacheReady.postMessage(null);
@@ -1099,13 +1099,9 @@ async function suggestNames() {
   if (namesStarted) return;
   namesStarted = true;
   try {
-    const people = await atlas.servantList();
-    for (const entry of people) {
-      servantEntries.set(entry.id, entry);
-      names.set(entry.id, servantDisplayName(entry));
-      if (entry.classLabel) servantClasses.set(entry.id, entry.classLabel);
-    }
-    servantSearch = servantSearchDirectory(servantEntries.values());
+    servantMaster = await atlas.servantList();
+    for (const entry of servantMaster) names.set(entry.id, servantDisplayName(entry));
+    servantSearch = servantSearchDirectory(servantMaster, atlasServants.values());
     refreshNames();
   } catch {
     namesStarted = false;

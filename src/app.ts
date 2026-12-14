@@ -11,7 +11,7 @@ import { atlasFaceCacheReady, atlasFaceGalleryInWorker } from './atlas-face-gall
 import { loadAtlasClassIcons, type AtlasClassIcon } from './servant-class.js';
 import { loadMaterialIcons, matchMaterialIcon } from './atlas-material-icons.js';
 import {emptyStockUpdateHistory, patchStock, stockUpdateHistory, stockUpdateReview, type StockUpdateHistory} from './stock-refresh.js';
-import { normalizeServantQuery, servantSearchDirectory } from './servant-search.js';
+import { normalizeServantQuery, servantSearchDirectory, unknownServantClass } from './servant-search.js';
 import type { Reference } from './recognition-core.js';
 import type { SkillLevel } from './skill-core.js';
 const el = <T extends HTMLElement = HTMLElement>(id: string) => document.getElementById(id) as T;
@@ -65,6 +65,7 @@ const people = new Map<string, string>(), materials = new Map<string, string>();
 const itemDirectory = new Map<string, NamedEntry>();
 const peopleLabels = new Map<string, string>();
 const peopleClasses = new Map<string, string>();
+let servantMaster: NamedEntry[] = [];
 let servantSearch = servantSearchDirectory([]);
 const captures = new Map<string, Capture>();
 const captureRetryErrors = new WeakMap<Capture, string>();
@@ -124,7 +125,8 @@ const stockUpdateDialog = el<HTMLDialogElement>('stockUpdateDialog');
 const stockUpdateFiles = el<HTMLInputElement>('stockUpdateFiles');
 const goalSearch = el<HTMLInputElement>('goalSearch');
 const goalClass = el<HTMLSelectElement>('goalClass');
-const nameOf = (code: string, items = false) => (items ? materials : peopleLabels).get(code) ?? (items ? '素材名を確認' : 'サーヴァント名を確認');
+const servantCandidateLabel = (id: string) => servantSearch.entry(id)?.label ?? `${unknownServantClass} No.${id}`;
+const nameOf = (code: string, items = false) => items ? materials.get(code) ?? '素材名を確認' : servantCandidateLabel(code);
 async function loadDirectory(items: boolean) {
   const list = await (items ? atlas.itemList() : atlas.servantList());
   if (items) {
@@ -138,7 +140,8 @@ async function loadDirectory(items: boolean) {
       if (entry.classLabel) peopleClasses.set(entry.id, entry.classLabel);
     }
     const directory = list.map(entry => ({...entry, classLabel: entry.classLabel ?? atlasClasses[entry.id]}));
-    servantSearch = servantSearchDirectory(directory);
+    servantMaster = list;
+    servantSearch = servantSearchDirectory(servantMaster, atlasPeople);
     const labels = servantDirectoryLabels(directory);
     for (const [id, label] of labels) peopleLabels.set(id, label);
   }
@@ -342,7 +345,7 @@ async function loadAtlasFaces() {
       if (request.signal.aborted) return;
       if (directory?.length) {
         atlasPeople = directory;
-        if (!peopleClasses.size) servantSearch = servantSearchDirectory(directory);
+        servantSearch = servantSearchDirectory(servantMaster, atlasPeople);
         atlasClasses = Object.fromEntries(directory.flatMap(entry => entry.classLabel ? [[entry.id, entry.classLabel]] : []));
         for (const entry of directory) {
           if (!people.has(entry.id)) people.set(entry.id, servantDisplayName(entry));
@@ -1007,7 +1010,7 @@ function directoryPicker(items: boolean) {
   let list: NamedEntry[] = [];
   let selectedCode = '';
   let edited = false;
-  const choiceLabel = (entry: NamedEntry) => items ? entry.name : servantSearch.entry(entry.id)?.label ?? entry.name;
+  const choiceLabel = (entry: NamedEntry) => items ? entry.name : servantCandidateLabel(entry.id);
   const draw = (entries: NamedEntry[], emptyLabel = '該当する候補がありません') => {
     choices.replaceChildren(...entries.map(entry => new Option(choiceLabel(entry), entry.id)));
     choices.disabled = entries.length === 0;
@@ -1103,10 +1106,10 @@ function blocksSkillCalculation(mode: SkillMode, candidates: readonly number[] |
 
 function reviewEntries(kind: ReviewKind, rows: Reading[]) {
   const items = kind === 'items', stats = kind === 'normal' || kind === 'append';
-  const names = items ? materials : peopleLabels;
+  const name = (id: string) => items ? materials.get(id) : servantSearch.entry(id)?.label;
   return groupRows(displayKind(kind, rows)).map(batch => {
     const code = recognizedCode(batch[0]);
-    const missingName = !names.has(code);
+    const missingName = !name(code);
     const modes = items ? [] : (stats ? [kind] : skillModes).flatMap(mode => {
       const matching = batch.filter(row => modeOf(row) === mode);
       if (!matching.length) return [];
@@ -1122,7 +1125,7 @@ function reviewEntries(kind: ReviewKind, rows: Reading[]) {
     const missingValue = items ? data === null : pendingLevels || modes.some(mode => mode.levels.includes(null));
     const row = batch.find(entry => entry.verified || entry.nameVerified) ?? batch[0];
     const candidate = firstNameCandidate(row);
-    const candidateName = !code && candidate ? names.get(candidate) : undefined;
+    const candidateName = !code && candidate ? name(candidate) : undefined;
     const priority = missingName ? Number(!!candidateName) : missingValue || hasDifference ? 2 : 3;
     return {batch, code, data, row, candidate, candidateName, missingName, missingValue, priority, pendingLevels,
       stockDifference, skillDifferences,
@@ -1490,7 +1493,7 @@ function saveGoalPerson(person: Individual) {
   plan.individuals.push(added);
   return added;
 }
-const goalClassOf = (code: string) => peopleClasses.get(code) ?? atlasClasses[code] ?? 'クラス不明';
+const goalClassOf = (code: string) => servantSearch.entry(code)?.classLabel ?? unknownServantClass;
 function goalMatches(code: string, query = normalizeServantQuery(goalSearch.value)) {
   return (!goalClass.value || goalClassOf(code) === goalClass.value) && servantSearch.matches(code, query);
 }
@@ -1520,7 +1523,7 @@ function renderGoals() {
   const list = el<HTMLSelectElement>('goalServant');
   if (!visible.some(p => p.collectionNo === selected))
     selected = visible[0]?.collectionNo ?? '';
-  list.replaceChildren(...visible.map(p => new Option(servantSearch.entry(p.collectionNo)?.label ?? `No.${p.collectionNo}`, p.collectionNo)));
+  list.replaceChildren(...visible.map(p => new Option(servantCandidateLabel(p.collectionNo), p.collectionNo)));
   if (!selected)
     list.append(new Option(filtered ? '条件に合うサーヴァントはありません' : '登録済みのサーヴァントはありません', ''));
   list.value = selected;

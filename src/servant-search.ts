@@ -19,22 +19,26 @@ function collectionNumber(query: string) {
   return query.match(/^(?:(?:no\.?|図鑑番号)\s*)?([1-9]\d*)(?=\s|$)/)?.[1];
 }
 
-export function servantSearchDirectory(entries: Iterable<Pick<NamedEntry, 'id' | 'name' | 'classLabel'>>) {
-  const names = new Map<string, number>(), classes = new Map<string, number>();
-  const rows = [...entries].map(({id, name, classLabel}) => {
+export const unknownServantClass = 'クラス不明';
+type SearchEntry = Pick<NamedEntry, 'id' | 'name' | 'classLabel'>;
+
+export function servantSearchDirectory(entries: Iterable<SearchEntry>, fallback: Iterable<SearchEntry> = []) {
+  const master = new Map([...entries].map(entry => [entry.id, entry]));
+  for (const entry of fallback) {
+    const current = master.get(entry.id);
+    if (!current) master.set(entry.id, entry);
+    else if (!current.classLabel && entry.classLabel) master.set(entry.id, {...current, classLabel: entry.classLabel});
+  }
+  const counts = new Map<string, number>();
+  const rows = [...master.values()].map(({id, name, classLabel = unknownServantClass}) => {
     const official = normalizeServantQuery(name);
-    const classKey = `${official}\0${classLabel ?? ''}`;
-    names.set(official, (names.get(official) ?? 0) + 1);
-    classes.set(classKey, (classes.get(classKey) ?? 0) + 1);
-    return {id, name, classLabel, official, classKey, aliases: (aliasesById[id] ?? []).map(normalizeServantQuery)};
+    const key = `${classLabel} ${official}`;
+    counts.set(key, (counts.get(key) ?? 0) + 1);
+    return {id, name, classLabel, official, key, aliases: (aliasesById[id] ?? []).map(normalizeServantQuery)};
   });
-  const directory = new Map(rows.map(row => {
-    const {id, name, official, classLabel, classKey} = row;
-    const duplicate = names.get(official)! > 1;
-    const label = duplicate && classLabel ? `${classLabel} ${name}` : name;
-    const needsNumber = duplicate && (!classLabel || classes.get(classKey)! > 1);
-    const display = needsNumber ? `${label}（No.${id}）` : label;
-    return [id, {id, name, label: display, official, normalizedLabel: normalizeServantQuery(display), aliases: row.aliases}];
+  const directory = new Map(rows.map(({id, name, official, classLabel, key, aliases}) => {
+    const label = `${classLabel} ${name}${counts.get(key)! > 1 ? `（No.${id}）` : ''}`;
+    return [id, {id, name, classLabel, label, official, normalizedLabel: normalizeServantQuery(label), aliases}];
   }));
   const matches = (id: string, query: string) => {
     if (!query) return true;

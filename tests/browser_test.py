@@ -837,6 +837,7 @@ try:
         for code,name,klass in [
             (284,'アルトリア・キャスター','caster'),(386,'アルトリア・キャスター','berserker'),
             (314,'光のコヤンスカヤ','assassin'),(334,'闇のコヤンスカヤ','foreigner'),
+            (501,'同名候補','saber'),(502,'同名候補','saber'),
         ]:
             routes['/export/JP/basic_servant.json'].append(
                 {'id':code,'collectionNo':code,'name':name,'className':klass,'type':'normal'})
@@ -846,17 +847,26 @@ try:
             }
 
         def check_servant_search(name, choices):
+            for query in ('光のコヤンスカヤ','光コヤン'):
+                name.fill(query)
+                expect(choices.locator('option')).to_have_text(['殺 光のコヤンスカヤ'])
+            name.fill('同名候補')
+            expect(choices.locator('option')).to_have_text(['剣 同名候補（No.501）','剣 同名候補（No.502）'])
+            choices.select_option('502')
+            expect(name).to_have_value('同名候補')
+            name.fill('テスト140')
+            expect(choices.locator('option')).to_have_text(['クラス不明 テスト140'])
             for query in ('あるとりあ・きゃすたー','アルトリア・キャスター','ｱﾙﾄﾘｱ・ｷｬｽﾀｰ'):
                 name.fill(query)
                 expect(choices.locator('option')).to_have_text(['術 アルトリア・キャスター','狂 アルトリア・キャスター'])
             name.fill('きゃすと')
             expect(choices.locator('option')).to_have_text(['術 アルトリア・キャスター'])
             name.fill('ｺﾔﾝ')
-            expect(choices.locator('option')).to_have_text(['光のコヤンスカヤ','闇のコヤンスカヤ'])
+            expect(choices.locator('option')).to_have_text(['殺 光のコヤンスカヤ','降 闇のコヤンスカヤ'])
             choices.select_option('334')
             expect(name).to_have_value('闇のコヤンスカヤ')
             name.fill('Ｎｏ．２６８')
-            expect(choices.locator('option')).to_have_text(['検証サーヴァント'])
+            expect(choices.locator('option')).to_have_text(['剣 検証サーヴァント'])
         api_calls=[]
         unexpected_external=[]
         def app_route(route):
@@ -948,7 +958,7 @@ try:
         expect(app.locator('#editStatus')).to_contain_text('確認後に計算が始まります')
         servant=app.get_by_label('サーヴァント',exact=True)
         choices=app.get_by_label('サーヴァントの候補')
-        expect(choices.locator('option')).to_have_count(145)
+        expect(choices.locator('option')).to_have_count(147)
         expect(servant).to_have_value('検証サーヴァント')
         expect(choices).to_have_value('268')
         check_servant_search(servant, choices)
@@ -1086,7 +1096,7 @@ try:
         expect(app.locator('#review')).to_contain_text('未開放のスキルはLv.1として計算します。')
         app.locator('a[data-view="goals"]').click()
         app.locator('#addServant').click()
-        expect(app.get_by_label('サーヴァントの候補').locator('option')).to_have_count(145)
+        expect(app.get_by_label('サーヴァントの候補').locator('option')).to_have_count(147)
         app.locator('#closeEditor').click()
         expect(app.get_by_label('通常スキル 1 現在')).to_have_value('7')
         unread_append=app.get_by_label('アペンドスキル 5 現在')
@@ -1651,19 +1661,19 @@ try:
         isolated.locator('#addServant').click()
         isolated.get_by_label('サーヴァント',exact=True).fill('268')
         isolated.get_by_role('button',name='この内容で確定').click()
-        expect(isolated.locator('#goalServant option')).to_have_text(['検証サーヴァント','テスト・アルトリア137'])
+        expect(isolated.locator('#goalServant option')).to_have_text(['剣 検証サーヴァント','弓 テスト・アルトリア137'])
         goal_search=isolated.locator('#goalSearch')
         goal_class=isolated.locator('#goalClass')
         for query in ('あるとりあ','あ\u00ad\u00adるとりあ','アルトリア','ｱﾙﾄﾘｱ','テスト・アルトリア１３７'):
             goal_search.fill(query)
-            expect(isolated.locator('#goalServant option')).to_have_text(['テスト・アルトリア137'])
+            expect(isolated.locator('#goalServant option')).to_have_text(['弓 テスト・アルトリア137'])
         goal_search.fill('あるとりあ')
         goal_class.select_option('剣')
         expect(isolated.locator('#goalServant')).to_be_disabled()
         expect(isolated.locator('#bulkApply')).to_be_disabled()
         expect(isolated.locator('#calculate')).to_be_enabled()
         goal_class.select_option('弓')
-        expect(isolated.locator('#goalServant option')).to_have_text(['テスト・アルトリア137'])
+        expect(isolated.locator('#goalServant option')).to_have_text(['弓 テスト・アルトリア137'])
         expect(isolated.locator('#goalFilterCount')).to_have_text('1騎 ／ 全2騎')
         isolated.locator('.bulk-options summary').click()
         isolated.locator('#bulkFields').get_by_label('通常',exact=True).select_option('9')
@@ -1673,7 +1683,7 @@ try:
         assert isolated.evaluate("""async () => Object.fromEntries((await (await import('./workflow-data.js')).readWorkflow())
           .plan.individuals.map(person=>[person.collectionNo,person.normalTargets]))""")=={'268':[10]*3,'137':[9]*3}
         isolated.locator('#clearGoalFilters').click()
-        expect(isolated.locator('#goalServant option')).to_have_text(['検証サーヴァント','テスト・アルトリア137'])
+        expect(isolated.locator('#goalServant option')).to_have_text(['剣 検証サーヴァント','弓 テスト・アルトリア137'])
         isolated.set_viewport_size({'width':320,'height':740})
         assert isolated.evaluate('document.documentElement.scrollWidth===innerWidth')
         isolated.set_viewport_size({'width':375,'height':812})
@@ -1694,7 +1704,7 @@ try:
         expect(isolated.locator('#reviewStatus')).to_contain_text('1枚を追加')
         isolated.locator('#reviewTabs button[data-kind="append"]').click()
         append_row=isolated.locator('#reviewTable tbody tr').filter(has_text='テスト139')
-        expect(append_row.locator('.table-row-button')).to_have_text('テスト139')
+        expect(append_row.locator('.table-row-button')).to_have_text('クラス不明 テスト139')
         expect(append_row.locator('.review-confirm')).to_have_count(0)
         isolated.locator('#reviewTabs button[data-kind="items"]').click()
         expect(isolated.locator('#reviewCounts')).to_have_text('要確認 0件 ／ 全0件')
@@ -1963,7 +1973,7 @@ try:
         atlas_verification.goto(origin+'/dist/verification.html')
         atlas_verification.locator('#auditScreenshots').set_input_files(synthetic)
         atlas_editor=audit_repair(atlas_verification,atlas_verification.locator('.audit-card').first)
-        expect(atlas_editor.locator('.audit-candidates').get_by_role('button',name='カタログの名前').first).to_be_visible()
+        expect(atlas_editor.locator('.audit-candidates').get_by_role('button',name='弓 カタログの名前').first).to_be_visible()
         fallback_workflow.close()
         print('PASS Atlas matches calculate without selecting a name, even with the name API unavailable')
 
@@ -1998,7 +2008,7 @@ try:
         shared_check.goto(origin+'/dist/verification.html')
         shared_check.locator('#auditScreenshots').set_input_files(synthetic)
         shared_editor=audit_repair(shared_check,shared_check.locator('.audit-card').first)
-        expect(shared_editor.locator('.audit-candidates').get_by_role('button',name='カタログの名前').first).to_be_visible()
+        expect(shared_editor.locator('.audit-candidates').get_by_role('button',name='弓 カタログの名前').first).to_be_visible()
         expect(candidate).to_be_visible()
         expect(name).to_have_value('手入力')
         expect(level).to_have_value('7')
@@ -2476,7 +2486,7 @@ try:
         expect(quick.locator('#auditZoom')).to_be_visible()
         quick.locator('#auditZoomClose').click()
         candidate_editor=audit_repair(quick,candidate_card)
-        candidate_editor.get_by_role('button',name='テスト140',exact=True).click()
+        candidate_editor.get_by_role('button',name='クラス不明 テスト140',exact=True).click()
         candidate_editor.get_by_role('button',name='2枠の候補 Lv.6').click()
         expect(candidate_editor.get_by_label('スキル2',exact=True)).to_have_value('6')
         candidate_editor.get_by_role('button',name='この内容で確定').click()
@@ -2767,8 +2777,11 @@ try:
         plan_page.get_by_role('button',name='この内容で確定').click()
         goals=plan_page.locator('#goalServant')
         goal_query=plan_page.locator('#goalSearch')
+        for query in ('光のコヤンスカヤ','光コヤン'):
+            goal_query.fill(query)
+            expect(goals.locator('option')).to_have_text(['殺 光のコヤンスカヤ'])
         goal_query.fill('こや')
-        expect(goals.locator('option')).to_have_text(['光のコヤンスカヤ','闇のコヤンスカヤ'])
+        expect(goals.locator('option')).to_have_text(['殺 光のコヤンスカヤ','降 闇のコヤンスカヤ'])
         plan_page.locator('#goalClass').select_option('降')
         expect(goals).to_have_value('334')
         goal_query.fill('Ｎｏ．３３４')
