@@ -2076,7 +2076,7 @@ try:
                 const update={
                     'stock-pending-only.png': [['7101',null]],
                     'stock-update-a.png': [['701',4],['7030',2],['7020',0],['7001',100],['7101',null,2],['7021',5]],
-                    'stock-update-b.png': [['7021',8],['7022',9],['7023',8,8,true],['7024',9],['',17],['701',4]],
+                    'stock-update-b.png': [['7021',8],['7022',9],['7023',8,8,true],['7024',9],['7025',12],['',17],['701',4]],
                     'stock-equal-a.png': [['7001',100],['701',4],['7024',9]],
                     'stock-equal-b.png': [['7001',80]],
                     'stock-update-new.png': [['701',2]],
@@ -2470,7 +2470,7 @@ try:
 
         routes['/export/JP/nice_item.json'].extend(
             {'id':item,'name':name,'type':'skillLvUp','uses':['skill']} for item,name in
-            [(7021,'画像間で相違する素材'),(7022,'登録前の素材'),(7023,'桁欠け疑いの素材'),(7024,'今回は選択しない素材')]
+            [(7021,'画像間で相違する素材'),(7022,'登録前の素材'),(7023,'桁欠け疑いの素材'),(7024,'今回は選択しない素材'),(7025,'未選択の新規素材')]
         )
         initial_stock={'701':1,'7030':5,'7020':4,'7001':100,'7101':3,'7021':10,'7023':2,'7024':1,'99990':20}
         stock_plan={**empty,'stock':initial_stock,'individuals':[{**partial_plan['individuals'][0],'normal':[9,9,9]}]}
@@ -2506,7 +2506,7 @@ try:
         stock_panel=inline_stock
         summary=stock_panel.locator('#stockUpdateSummary')
         expect(stock_panel.locator('#stockUpdateImages')).to_have_text('今回の素材画像 2枚')
-        expect(stock_panel.locator('#stockUpdateCounts')).to_have_text('増加 2件減少 2件要確認 4件新規 1件')
+        expect(stock_panel.locator('#stockUpdateCounts')).to_have_text('増加 2件減少 2件要確認 4件新規 2件')
         expect(summary).to_contain_text('重複画像1枚を除外')
         expect(stock_panel.locator('#stockUpdatePendingSummary')).to_be_visible()
         expect(stock_panel.locator('#stockUpdatePendingList')).to_contain_text('画像間で不一致（5 ／ 8）')
@@ -2534,6 +2534,7 @@ try:
         expect(stock_panel.get_by_role('button',name='0件を更新して保存')).to_be_disabled()
         stock_panel.get_by_role('button',name='全選択').click()
         stock_panel.get_by_role('checkbox',name='今回は選択しない素材を更新').uncheck()
+        stock_panel.get_by_role('checkbox',name='未選択の新規素材を更新').uncheck()
         apply_stock=stock_panel.get_by_role('button',name='選択した4件を更新して保存')
         undo_stock=stock_panel.get_by_role('button',name='直前の更新を取り消す')
 
@@ -2561,6 +2562,8 @@ try:
         saved_totals(3,4,0)
         expect(quick.get_by_label('架空の銀素材の所持数')).to_have_value('2')
         expect(quick.get_by_label('架空の金素材の所持数')).to_have_value('0')
+        expect(quick.locator('#saveStatus')).to_have_text('自動保存済み',use_inner_text=False)
+        assert stored_readings()['stock']==expected_stock
 
         quick.goto(origin+'/dist/index.html#goals')
         quick.reload()

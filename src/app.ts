@@ -1608,6 +1608,7 @@ function applyScreenshots(saveReadings = true) {
   const eligible = allRows().filter(row => {
     const code = recognizedCode(row);
     if (row.screen !== 'items') return !removedServants.has(code);
+    if (inlineStockUpdate.deselected.has(code)) return false;
     const item = itemDirectory.get(code);
     return item ? isSkillMaterial(item) : !ignoredItems.has(row);
   });
