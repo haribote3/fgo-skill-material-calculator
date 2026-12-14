@@ -14,6 +14,10 @@
 
 通常・アペンドのスクショを取り込むと、ブラウザがAtlas Academyから日本版サーヴァントの再臨・霊衣の顔アイコンを取得し、名前の候補に使います。取得はバックグラウンドで行い、初回は約67 MBです。計算した画像特徴はブラウザに保存し、次回から再利用します。
 
+顔見本の特徴量パックを同梱したビルドでは、すべての顔見本から事前計算したハッシュと色の特徴を取得します。元画像で照合したときと同じ特徴量を使います。パックが取得できない、顔見本一覧と版が違う、または破損している場合は、個別画像を取得する経路が使われます。
+
+配信用のパックを更新する場合は、Playwright Chromiumを用意して `npm run build`、`python scripts/build-atlas-face-pack.py`、`npm run build` の順に実行します。生成ツールはAtlas Academyから日本版の公開顔見本を取得し、全件の特徴量を復元できることを検証して `data/atlas-face-pack.bin` を作成します。ローカル画像を使う試験は `--faces-dir` と `--output` で試験用の出力先を指定します。
+
 「設定 → サーヴァント識別データ」から、手元の正方形の顔アイコンを一度に100枚まで追加できます。Atlas Academyの元のファイル名を使うと、公開のサーヴァント一覧から図鑑番号を照合します。図鑑番号を付けたファイル名でも追加できます。
 
 顔アイコンの一覧を更新するときは、Atlas Academyの日本版エクスポートを使って `node scripts/update-atlas-face-catalog.mjs basic_servant.json nice_servant.json` を実行します。生成される一覧には図鑑番号、名前、クラス、顔アイコンのファイル名が入ります。[Atlas Academyの日本版エクスポート](https://api.atlasacademy.io/export/JP/)

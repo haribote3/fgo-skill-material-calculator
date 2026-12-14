@@ -30,6 +30,12 @@ test('local trial serves built pages and modules from loopback', async (t) => {
   assert.equal(model.status, 200);
   assert.equal(model.headers.get('content-type'), 'application/gzip');
 
+  const catalog = await fetch(`${origin}/atlas-face-catalog.json`);
+  assert.equal(catalog.status, 200);
+  assert.equal(catalog.headers.get('content-type'), 'application/json; charset=utf-8');
+  assert.equal((await catalog.json()).schemaVersion, 1);
+  assert.equal(await statusForRequest(address.port, '/package.json'), 404);
+
   const planner = await fetch(`${origin}/planner.html`);
   assert.equal(planner.status, 200);
   assert.match(await planner.text(), /id="demoPlanner"/);

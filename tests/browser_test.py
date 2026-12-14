@@ -1839,8 +1839,58 @@ try:
         for client in [first_tab,second_tab]:
             expect(client.locator('#importAtlasFaceStatus')).to_contain_text('顔見本を読み込みました')
         assert sorted(url for _,url,_ in api_calls[start:] if url.startswith(face_root))==sorted(atlas_faces)
+        def loaded_faces(page):
+            return page.evaluate("""async () => {
+                const {loadAtlasFaceGallery}=await import('./atlas-face-gallery.js');
+                const value=await loadAtlasFaceGallery(()=>{},new AbortController().signal);
+                return [value.missing,value.partial,value.references.toSorted((a,b)=>a.variant.localeCompare(b.variant))];
+            }""")
+        original_faces=loaded_faces(first_tab)
+        assert original_faces[:2]==[0,False] and len(original_faces[2])==5
+        pack_catalog=json.dumps(atlas_catalog,ensure_ascii=False,separators=(',',':'))
+        packed_bytes=base64.b64decode(first_tab.evaluate("""async ({catalog,images}) => {
+            const {faceIconReference}=await import('./workflow-images.js');
+            const {encodeAtlasFacePack}=await import('./atlas-face-pack.js');
+            const faces=await Promise.all(images.map(async ([filename,data])=>{
+                const file=new File([Uint8Array.from(atob(data),char=>char.charCodeAt(0))],filename);
+                const {sourceSha256,feature}=await faceIconReference(file,'1');
+                return {filename,sourceSha256,feature};
+            }));
+            const bytes=await encodeAtlasFacePack(catalog,faces);
+            return btoa(Array.from(bytes,byte=>String.fromCharCode(byte)).join(''));
+        }""",{'catalog':pack_catalog, 'images':[
+            [url.rsplit('/',1)[1],base64.b64encode(image).decode()] for url,image in atlas_faces.items()
+        ]}))
         simultaneous.close()
         print('PASS cold access transfers no faces and concurrent tabs share one download')
+
+        for served_pack in [packed_bytes,packed_bytes[:-1]]:
+            packed_context=b.new_context()
+            pack_requests=[]
+            def pack_route(route):
+                path=route.request.url
+                if path==origin+'/dist/atlas-face-catalog.json':
+                    route.fulfill(body=pack_catalog,content_type='application/json')
+                elif path==origin+'/dist/atlas-face-pack.bin':
+                    pack_requests.append(path)
+                    route.fulfill(body=served_pack,content_type='application/octet-stream')
+                else:
+                    app_route(route)
+            packed_context.route('**/*',pack_route)
+            packed_page=packed_context.new_page()
+            packed_page.goto(origin+'/dist/index.html')
+            expect(packed_page.locator('#pick')).to_be_enabled()
+            assert not pack_requests
+            start=len(api_calls)
+            assert loaded_faces(packed_page)==original_faces
+            transferred=[url for _,url,_ in api_calls[start:] if url.startswith(face_root)]
+            assert sorted(transferred)==([] if served_pack==packed_bytes else sorted(atlas_faces))
+            packed_page.reload()
+            assert loaded_faces(packed_page)==original_faces
+            assert len(pack_requests)==1
+            assert [url for _,url,_ in api_calls[start:] if url.startswith(face_root)]==transferred
+            packed_context.close()
+        print('PASS packed face references match full image downloads, cache correctly and fall back when corrupt')
 
         # Simulate a partial gallery selecting the wrong face until a missing costume arrives.
         atlas_faces[face_root+'f_2001001.png']=None

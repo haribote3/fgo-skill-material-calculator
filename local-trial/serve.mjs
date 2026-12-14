@@ -11,7 +11,10 @@ const contentTypes = {
   css: 'text/css; charset=utf-8',
   js: 'text/javascript; charset=utf-8',
   txt: 'text/plain; charset=utf-8',
+  json: 'application/json; charset=utf-8',
+  bin: 'application/octet-stream',
 };
+const extraAssets = new Set(['/atlas-face-catalog.json', '/atlas-face-pack.bin']);
 
 export function createPreviewServer() {
   const server = createServer(async (request, response) => {
@@ -29,7 +32,7 @@ export function createPreviewServer() {
 
     const pathname = request.url.split('?', 1)[0];
     const asset = pathname === '/' ? '/index.html' : pathname;
-    const match = /^\/([a-z0-9][a-z0-9-]*\.(html|css|js|txt))$/.exec(asset);
+    const match = (extraAssets.has(asset) ? /^\/([a-z0-9-]+\.(json|bin))$/ : /^\/([a-z0-9][a-z0-9-]*\.(html|css|js|txt))$/).exec(asset);
     const model = asset === '/jpn.traineddata.gz';
     if (!match && !model) {
       response.writeHead(404).end();

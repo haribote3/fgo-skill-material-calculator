@@ -3,11 +3,12 @@ import { isId, type Reference } from './recognition-core.js';
 import { ATLAS_PILOT_VARIANT_PREFIX } from './servant-references.js';
 import { classLabel, type NamedEntry } from './workflow-data.js';
 import { faceIconReference } from './workflow-images.js';
+import { decodeAtlasFacePack, type PackedFace } from './atlas-face-pack.js';
 
 const assetRoot = 'https://static.atlasacademy.io/JP/Faces/';
 const maxBytes = 4 * 1024 * 1024;
 export const atlasFaceCacheReady = 'fgo-atlas-face-cache-ready';
-type CachedFace = Pick<Reference, 'sourceSha256' | 'feature'> & { filename: string };
+type CachedFace = PackedFace;
 export type FaceProgress = { finished: number; total: number; missing: number; people?: NamedEntry[] };
 
 async function download<T>(url: string | URL, signal: AbortSignal, read: (response: Response) => Promise<T>, init?: RequestInit) {
@@ -25,11 +26,12 @@ async function download<T>(url: string | URL, signal: AbortSignal, read: (respon
 }
 
 async function atlasFaceFiles(signal: AbortSignal) {
-  const data = await download(new URL('./atlas-face-catalog.json', import.meta.url), signal, async response => {
+  const catalogText = await download(new URL('./atlas-face-catalog.json', import.meta.url), signal, async response => {
     if (!response.ok) throw new Error('顔見本の一覧を読み込めませんでした。');
-    return response.json() as Promise<{schemaVersion?: unknown; servants?: Record<string, unknown>;
-      names?: Record<string, {name?: unknown; className?: unknown}>}>;
+    return response.text();
   }, {cache:'no-cache'});
+  const data = JSON.parse(catalogText) as {schemaVersion?: unknown; servants?: Record<string, unknown>;
+    names?: Record<string, {name?: unknown; className?: unknown}>};
   if (data?.schemaVersion !== 1 || !data.servants || typeof data.servants !== 'object')
     throw new Error('顔見本の一覧形式を読み取れませんでした。');
   const people: NamedEntry[] = [];
@@ -57,7 +59,21 @@ async function atlasFaceFiles(signal: AbortSignal) {
     }
   }
   if (!files.size) throw new Error('顔見本の一覧が空です。');
-  return {files, people, servantCount: entries.size};
+  return {files, people, servantCount: entries.size, catalogText};
+}
+
+async function readPackedFaces(catalogText: string, filenames: Iterable<string>, signal: AbortSignal) {
+  try {
+    const buffer = await download(new URL('./atlas-face-pack.bin', import.meta.url), signal, async response => {
+      if (!response.ok || Number(response.headers.get('content-length')) > maxBytes)
+        throw new Error('顔見本の特徴量を取得できませんでした。');
+      return response.arrayBuffer();
+    });
+    return await decodeAtlasFacePack(buffer, catalogText, filenames);
+  } catch {
+    signal.throwIfAborted();
+    return null;
+  }
 }
 
 function readFaceCache(db: IDBDatabase): Promise<CachedFace[]> {
@@ -111,7 +127,7 @@ export async function loadAtlasFaceGallery(progress: (value: FaceProgress) => vo
 }
 
 async function fetchFaceGallery(progress: (value: FaceProgress) => void, signal: AbortSignal) {
-  const {files,people,servantCount} = await atlasFaceFiles(signal);
+  const {files,people,servantCount,catalogText} = await atlasFaceFiles(signal);
   const db = await openPlannerDb().catch(() => undefined);
   try {
     const cached = db ? await readFaceCache(db).catch(() => []) : [];
@@ -119,6 +135,18 @@ async function fetchFaceGallery(progress: (value: FaceProgress) => void, signal:
     const pending = [...files].filter(([filename]) => !portraits.has(filename));
     const status: FaceProgress = {finished:portraits.size, total:files.size, missing:0};
     progress({...status, people});
+    if (pending.length) {
+      const packed = await readPackedFaces(catalogText, files.keys(), signal);
+      signal.throwIfAborted();
+      if (packed) {
+        if (db) await writeFaceCache(db, packed).catch(() => {});
+        signal.throwIfAborted();
+        const loaded = new Map(packed.map(face => [face.filename, face]));
+        const ordered = new Map([...files.keys()].map(filename => [filename, loaded.get(filename)!]));
+        progress({finished:files.size, total:files.size, missing:0});
+        return {references:galleryReferences(ordered, files), missing:0, partial:false};
+      }
+    }
     const checkpoint: CachedFace[] = [];
     let failedBatches = 0;
     for (let offset = 0; offset < pending.length; offset += 6) {
