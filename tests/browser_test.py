@@ -2072,8 +2072,10 @@ try:
                     Object.assign(capture.rows[0],{code:'',suggestedCode:'701',count:0,icon:undefined});
                 }
                 const update={
-                    'stock-update-a.png': [['701',4],['7030',2],['7020',0],['7001',6],['7101',null,2],['7021',5]],
+                    'stock-update-a.png': [['701',4],['7030',2],['7020',0],['7001',100],['7101',null,2],['7021',5]],
                     'stock-update-b.png': [['7021',8],['7022',9],['7023',8,8,true],['7024',9],['',17],['701',4]],
+                    'stock-equal-a.png': [['7001',100],['701',4],['7024',9]],
+                    'stock-equal-b.png': [['7001',80]],
                     'stock-update-new.png': [['701',2]],
                 }[file.name];
                 if (update && capture.screen==='items') {
@@ -2467,7 +2469,7 @@ try:
             {'id':item,'name':name,'type':'skillLvUp','uses':['skill']} for item,name in
             [(7021,'画像間で相違する素材'),(7022,'登録前の素材'),(7023,'桁欠け疑いの素材'),(7024,'今回は選択しない素材')]
         )
-        initial_stock={'701':1,'7030':5,'7020':4,'7001':6,'7101':3,'7021':10,'7023':2,'7024':1,'99990':20}
+        initial_stock={'701':1,'7030':5,'7020':4,'7001':100,'7101':3,'7021':10,'7023':2,'7024':1,'99990':20}
         stock_plan={**empty,'stock':initial_stock,'individuals':[{**partial_plan['individuals'][0],'normal':[9,9,9]}]}
         quick.goto(origin+'/dist/index.html')
         expect(quick.locator('#calculateSavedPlan')).to_be_visible()
@@ -2546,7 +2548,7 @@ try:
         expect(undo_stock).to_be_visible()
         newer=saved_photo('stock-update-new.png',b'newer stock',material_image)
         stock_dialog.locator('#stockUpdateFiles').set_input_files([upload_a,newer])
-        expect(summary).to_contain_text('反映済みの読み取り3行を除外')
+        expect(summary).to_contain_text('反映済みの読み取り4行を除外')
         expect(stock_change('架空の素材').locator('td').nth(3)).to_have_text('2')
         expect(stock_dialog.locator('#stockUpdatePendingList')).not_to_contain_text('画像間で不一致（2 ／ 4）')
         abort_stock_save(undo_stock)
@@ -2562,6 +2564,28 @@ try:
         quick.get_by_role('button',name='必要素材を計算').click()
         saved_totals(3,1,2)
         assert stored_readings()['stock']==initial_stock
+        quick.get_by_role('button',name='素材所持数を更新').click()
+        equal_a=saved_photo('stock-equal-a.png',b'equal a',material_image)
+        equal_b=saved_photo('stock-equal-b.png',b'equal b',material_image)
+        picker=stock_dialog.locator('#stockUpdateFiles')
+        save_one=stock_dialog.get_by_role('button',name='1件を更新して保存')
+        picker.set_input_files(equal_a)
+        expect(summary).to_contain_text('差分2件 ／ 変更なし1件')
+        stock_dialog.get_by_role('checkbox',name='今回は選択しない素材を更新').uncheck()
+        save_one.click()
+        expect(summary).to_contain_text('反映済みの読み取り2行を除外')
+        picker.set_input_files(equal_b)
+        expect(stock_change('セイバーピース')).to_contain_text('−20')
+        save_one.click()
+        expect(summary).to_contain_text('差分0件')
+        picker.set_input_files(equal_a)
+        expect(summary).to_contain_text('差分1件')
+        expect(stock_change('セイバーピース')).to_have_count(0)
+        expect(stock_change('今回は選択しない素材')).to_contain_text('+8')
+        save_one.click()
+        expect(summary).to_contain_text('差分0件')
+        assert stored_readings()['stock']=={**initial_stock,'7001':80,'701':4,'7024':9}
+        print('PASS matched stock stays excluded after a decrease while deselected changes remain available')
         quick_workflow.close()
         print('PASS stock update previews, isolated batches, partial apply, durable undo, failed saves and recalculation')
 

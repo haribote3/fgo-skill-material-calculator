@@ -872,8 +872,9 @@ async function readStockUpdateBatch(files: File[]) {
 async function saveStockUpdate(undo = false) {
   if (stockUpdateBusy) return;
   const originalPlan = plan;
+  const review = reviewStockUpdate();
   const changes = undo ? stockUpdates.last.filter(change => plan.stock[change.id] === change.after) :
-    reviewStockUpdate().changes.filter(change => stockUpdateSelection.has(change.id));
+    review.changes.filter(change => stockUpdateSelection.has(change.id));
   if (!changes.length) {
     if (undo) setStatus('stockUpdateStatus', '更新後に所持数が変更されました。取り消せる項目はありません。', true);
     return;
@@ -888,7 +889,7 @@ async function saveStockUpdate(undo = false) {
         throw new Error('保存値が変わりました。差分を確認してください。');
       const draft = structuredClone(plan);
       patchStock(draft.stock, changes, undo);
-      const history = stockUpdateHistory(stockUpdates, changes, undo);
+      const history = stockUpdateHistory(stockUpdates, changes, undo, review.matched);
       await writePlan(draft, undefined, history);
       if (plan !== originalPlan) return;
       patchStock(plan.stock, changes, undo);

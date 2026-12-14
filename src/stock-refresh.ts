@@ -28,6 +28,7 @@ export function readStockUpdateHistory(value: unknown): StockUpdateHistory {
 export function stockUpdateReview(stock: Plan['stock'], readings: readonly StockReading[], history: StockUpdateHistory) {
   const groups = new Map<string, StockReading[]>();
   const applied = new Set(history.applied);
+  const matched: string[] = [];
   let unnamed = 0, duplicates = 0, unchanged = 0;
   for (const reading of readings) {
     if (!reading.id) { unnamed++; continue; }
@@ -45,10 +46,14 @@ export function stockUpdateReview(stock: Plan['stock'], readings: readonly Stock
       continue;
     }
     const after = [...counts][0], before = stock[id];
-    if (after === before) { unchanged++; continue; }
+    if (after === before) {
+      unchanged++;
+      for (const row of group) matched.push(sourceKey(row.sha, id));
+      continue;
+    }
     changes.push({id, before, after, sources: [...new Set(group.map(row => row.sha))]});
   }
-  return {changes, pending, unnamed, duplicates, unchanged};
+  return {changes, pending, unnamed, duplicates, unchanged, matched};
 }
 
 export function patchStock(stock: Plan['stock'], changes: readonly StockChange[], undo: boolean) {
@@ -59,8 +64,9 @@ export function patchStock(stock: Plan['stock'], changes: readonly StockChange[]
   }
 }
 
-export function stockUpdateHistory(history: StockUpdateHistory, changes: StockChange[], undo: boolean): StockUpdateHistory {
+export function stockUpdateHistory(history: StockUpdateHistory, changes: StockChange[], undo: boolean, matched: readonly string[]): StockUpdateHistory {
   const applied = new Set(history.applied);
+  if (!undo) for (const key of matched) applied.add(key);
   for (const {id, sources} of changes) for (const sha of sources) {
     const key = sourceKey(sha, id);
     if (undo) applied.delete(key);
