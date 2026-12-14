@@ -112,7 +112,9 @@ let view = 'import', nextPickerReview = false, manualIndex = 0;
 type ReviewKind = 'servant' | 'normal' | 'append' | 'items';
 let reviewKind: ReviewKind = 'servant';
 let pendingReviewKind: ReviewKind | undefined;
-let calculationReview: ReviewKind | undefined;
+let calculationReview: ReviewKind | 'goals' | undefined;
+let calculationUnread: Omit<ReadSkill, 'value'> | undefined;
+let resultAssumesUnread = false;
 const reviewChanges = new Map<ReviewKind, {pending: Set<string>; added: Set<string>}>();
 const views = ['import', 'review', 'goals', 'results'];
 const allRows = () => [...captures.values()].flatMap(c => c.rows).filter(r => !excluded.has(r.key));
@@ -1558,7 +1560,7 @@ function renderGoals() {
     group.append(head);
     person[mode].forEach((value, index) => {
       const row = node('div', '', 'skill-row'), current = levelSelect(value, mode === 'append', true), goal = levelSelect(person[target][index]);
-      current.options[0].text = '未読（計算時Lv.1）';
+      current.options[0].text = '未読・未入力';
       current.setAttribute('aria-label', `${modeLabel[mode]} ${index + 1} 現在`);
       goal.setAttribute('aria-label', `${modeLabel[mode]} ${index + 1} 目標`);
       current.onchange = () => {
@@ -1697,7 +1699,7 @@ function applyScreenshots(saveReadings = true) {
     retainedStock: retainedStock.size,
     missingItems: missingNames.filter(row => row.screen === 'items').length};
 }
-async function runCalculation(fromReview = false) {
+async function runCalculation(fromReview = false, estimateUnread = false) {
   if (savingReadings) await savingReadings.catch(() => {});
   if (!ready || calculating || intake)
     return;
@@ -1736,6 +1738,8 @@ async function runCalculation(fromReview = false) {
     !removedServants.has(recognizedCode(row)) && (scope === 'both' || modeOf(row) === scope));
   if (savedScope !== scope) { savedScope = scope; save(); }
   const pendingSlots = {normal:0, append:0};
+  let unreadSlots = 0;
+  let firstUnread: typeof calculationUnread;
   const retainedSkills = {normal:0, append:0};
   const assumed = new Set<string>(), savedLevels = new Set<string>();
   const provisional = new Map<string, ReadSkill>();
@@ -1755,8 +1759,12 @@ async function runCalculation(fromReview = false) {
           person[mode][slot] = null;
           pendingSlots[mode]++;
         } else if (level === null) {
-          person[mode][slot] = 1;
-          assumed.add(key);
+          firstUnread ??= {code: person.collectionNo, mode, slot};
+          unreadSlots++;
+          if (estimateUnread) {
+            person[mode][slot] = 1;
+            assumed.add(key);
+          }
         } else if (read && read.levels[slot] === null) {
           savedLevels.add(key);
         } else if (saved?.[mode][slot] != null && read?.levels[slot] != null && read.levels[slot] !== level) {
@@ -1788,6 +1796,8 @@ async function runCalculation(fromReview = false) {
       return;
     result = response;
     resultScope = scope;
+    calculationUnread = firstUnread;
+    resultAssumesUnread = estimateUnread;
     for (const row of result.resources)
       materials.set(row.id, row.name);
     let provisionalIssue = false;
@@ -1806,22 +1816,27 @@ async function runCalculation(fromReview = false) {
       !saveableServants.has(person.collectionNo));
     resultReadings = {skills, stock, needsReview: !!(pendingSlots.normal || pendingSlots.append || unsettled.size || provisionalIssue || unregistered)};
     const notices = [
-      response.issues.length && !response.computedSlots ? '計算結果を表示できません。対象の強化データを確認してください。' :
-        response.issues.length ? `計算できた枠は ${response.computedSlots} / ${response.requestedSlots} 枠です。合計は計算済みの枠の分です。` : '',
+      response.issues.length && !response.computedSlots ?
+        (response.issues.every(issue => issue.reason === 'unknown-current-level') ?
+          '計算できる枠がありません。現在レベルを確認してください。' :
+          '計算結果を表示できません。対象の強化データを確認してください。') :
+        response.issues.length ? `部分集計。計算できた枠は ${response.computedSlots} / ${response.requestedSlots} 枠です。合計は計算済みの枠の分です。` : '',
       skippedServants ? `名前が未確定のサーヴァントカード${skippedServants}件は集計外です。` : '',
       pendingSlots.normal ? `レベルの確認待ちの通常スキル${pendingSlots.normal}枠は集計外です。` : '',
       pendingSlots.append ? `レベルの確認待ちのアペンドスキル${pendingSlots.append}枠は集計外です。` : '',
+      !estimateUnread && unreadSlots ? `現在レベルが未読・未入力の${unreadSlots}枠は要確認です。集計から外しました。` : '',
       missingItems ? `素材名が未確定の行${missingItems}件は所持数に反映していません。` : '',
       conflicts ? `画像間で所持数が食い違う素材${conflicts}件は、保存値がある場合のみ所持数に反映しています。` : '',
       retainedSkills.normal + retainedSkills.append ?
         `画像と値が異なるスキル${retainedSkills.normal + retainedSkills.append}枠は、保存済みレベルで計算しました。` : '',
       retainedStock ? `画像と値が異なる素材${retainedStock}件は、保存済み所持数で計算しました。` : '',
-      assumed.size ? `現在レベルが未読・未入力の${assumed.size}枠は、Lv.1と仮定して計算しました。` : '',
+      assumed.size ? `見積もり。現在レベルが未読・未入力の${assumed.size}枠は、Lv.1と仮定して計算しました。` : '',
       savedLevels.size ? `画像で未読の${savedLevels.size}枠は、保存済みレベルで計算しました。` : '',
     ].filter(Boolean);
     const unreadRow = scopedRows.find(row => row.values.includes(null));
     const unsettledMode = [...unsettled].map(key => provisional.get(key)?.mode).find(mode => mode !== undefined);
-    calculationReview = skippedServants ? 'servant' : pendingSlots.normal ? 'normal' : pendingSlots.append ? 'append' : unsettledMode ||
+    calculationReview = skippedServants ? 'servant' : pendingSlots.normal ? 'normal' : pendingSlots.append ? 'append' :
+      firstUnread ? 'goals' : unsettledMode ||
       (retainedSkills.normal ? 'normal' : retainedSkills.append ? 'append' :
         missingItems || conflicts || retainedStock ? 'items' : unreadRow ? modeOf(unreadRow) : undefined);
     calculationSummary = {notices, error: !!(response.issues.length || skippedServants || conflicts || assumed.size)};
@@ -1949,7 +1964,12 @@ async function saveResultReadings() {
 function renderResults() {
   const root = el('resultData');
   renderReadingSave();
-  el('reviewCalculation').hidden = !result || !calculationReview;
+  const review = el<HTMLButtonElement>('reviewCalculation');
+  review.hidden = !result || !calculationReview;
+  review.textContent = calculationReview === 'goals' ? '現在レベルを確認' : '読み取りの要確認を見る';
+  const estimate = el<HTMLButtonElement>('estimateUnread');
+  estimate.hidden = !result || !calculationUnread;
+  estimate.textContent = resultAssumesUnread ? '見積もりをやめる' : '未読をLv.1として見積もる';
   if (!result) {
     el('retryCalculation').hidden = true;
     root.replaceChildren(calculating ? node('p', '') : button('必要素材を計算', () => void runCalculation(), 'secondary'));
@@ -2197,8 +2217,20 @@ on('bulkApply', 'click', () => {
 on('calculate', 'click', () => void runCalculation());
 on('quickCalculate', 'click', () => void runCalculation(true));
 on('retryCalculation', 'click', () => void runCalculation());
+on('estimateUnread', 'click', () => {
+  if (result && calculationUnread) void runCalculation(false, !resultAssumesUnread);
+});
 on('reviewCalculation', 'click', () => {
   if (!result || !calculationReview) return;
+  if (calculationReview === 'goals' && calculationUnread) {
+    const {code, mode, slot} = calculationUnread;
+    selected = code;
+    if (!goalMatches(code, normalizeServantQuery(goalSearch.value))) resetGoalFilters();
+    showView('goals');
+    el('skillGoals').querySelector<HTMLElement>(`[aria-label="${modeLabel[mode]} ${slot + 1} 現在"]`)?.focus();
+    return;
+  }
+  if (calculationReview === 'goals') return;
   reviewKind = calculationReview;
   el<HTMLInputElement>('reviewOnlyPending').checked = true;
   showView('review');

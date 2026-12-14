@@ -81,7 +81,7 @@ jobs:
           curl "${curl_options[@]}" "$site/" -o "$RUNNER_TEMP/pages-index.html"
           grep -Fq '<title>FGOスキル素材計算</title>' "$RUNNER_TEMP/pages-index.html"
           grep -Fq 'id="screenshots"' "$RUNNER_TEMP/pages-index.html"
-          grep -Fq '未開放のスキルはLv.1として計算します。' "$RUNNER_TEMP/pages-index.html"
+          grep -Fq '未開放のアペンドは開放後のLv.1から計算します。' "$RUNNER_TEMP/pages-index.html"
           grep -Fq 'id="servantRefsIn"' "$RUNNER_TEMP/pages-index.html"
           grep -Fq 'id="servantFacesIn"' "$RUNNER_TEMP/pages-index.html"
           grep -Fq 'id="itemNameStatus"' "$RUNNER_TEMP/pages-index.html"

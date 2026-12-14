@@ -90,7 +90,7 @@
         </div>
         <p id="reviewUpdates" class="review-updates" role="status" hidden></p>
         <div id="reviewTable" class="table-panel"></div>
-        <p class="review-note">未開放のスキルはLv.1として計算します。読み取れない枠は保存値を使い、保存値がない場合はLv.1とします。</p>
+        <p class="review-note">未開放のアペンドは開放後のLv.1から計算します。未読の枠は保存値を使い、保存値もない枠は要確認として集計から外します。</p>
       </section>
       <section id="goals" class="view" aria-labelledby="goalsTitle" hidden>
         <div class="heading"><h1 id="goalsTitle">育成目標</h1></div>
@@ -125,7 +125,10 @@
           <a class="button secondary" href="#goals">育成目標を変更</a>
         </div></div>
         <p id="calculationStatus" class="status" role="status"></p>
-        <button id="reviewCalculation" class="text-button" type="button" hidden>読み取りの要確認を見る</button>
+        <div class="row-actions">
+          <button id="reviewCalculation" class="text-button" type="button" hidden>読み取りの要確認を見る</button>
+          <button id="estimateUnread" class="text-button" type="button" hidden>未読をLv.1として見積もる</button>
+        </div>
         <div id="resultReadingSave" class="result-details reading-save"></div>
         <div id="resultData"></div>
       </section>
