@@ -24,6 +24,7 @@ export type SkillDigitCheck = {
   fallbackExamples?: OutlineExample[];
   recheck?: boolean;
   realignNormal?: boolean;
+  recoverNormalBlanks?: boolean;
   whiteDigits?: boolean;
   faintSeven?: boolean;
   blankSlots?: readonly boolean[];
@@ -408,7 +409,7 @@ export function hasNormalNineTail({data, width, height}: ImageData) {
   return !!bright && bright.right >= 100 && bright.right >= 1.6 * bright.left;
 }
 
-export function recheckNormalMiddleNine(crop: SkillDigitCheck['crop'], x: number, y: number): 8 | 9 | null {
+export function recheckNormalEightOrNine(crop: SkillDigitCheck['crop'], x: number, y: number): 8 | 9 | null {
   let hasEight = false, hasNine = false, hasNineTail = false;
   // A low crop can miss the upper contour. Check nearby baselines independently.
   for (const dy of [0, -1, 1, -2, -3]) {
@@ -537,13 +538,29 @@ export function suggestOutlinedRow(source: Outline, layout: SkillLayout, example
     if (!best || total.cost < best.cost) best = total;
   }
   check?.locate?.(best!.positions, best!.y);
+  const hasNormalSeparators = ({levels, positions, y}: Result) => positions.slice(1).every((x, i) =>
+    slash(outline, x - profile.pitch / 2 - (levels[i + 1] === 10 ? profile.extra : 0), y) >= 3 / 7);
+  const recoverNormalDigit = (slot: number) => {
+    const {positions, distances, y} = best!;
+    if (!check || distances[slot] > .53) return null;
+    const x = positions[slot];
+    const value = recheckNormalEightOrNine(check.crop, x, y);
+    // The source shape must agree with a close stencil match at the row's alignment.
+    return value !== null && byLevel.has(value) &&
+      rankedDistance(value, x, y) <= Math.min(.53, distances[slot] + .035) ? value : null;
+  };
   if (realignNormal) {
-    const {levels, positions, distances, y} = best!;
+    const {levels, distances, y} = best!;
     const level = levels[0];
-    // Require a shifted row with two separators and a consistent three-digit reading.
-    const aligned = y < profile.baseline - 2 && level > 1 && level < 10 && levels.every(value => value === level) &&
-      positions.slice(1).every(x => slash(outline, x - profile.pitch / 2, y) >= 3 / 7);
-    return distances.map(distance => aligned && distance <= .47 ? level : null);
+    const aligned = y < profile.baseline - 2 && hasNormalSeparators(best!);
+    if (aligned && level > 1 && level < 10 && levels.every(value => value === level))
+      return distances.map(distance => distance <= .47 ? level : null);
+    if (aligned && check?.recoverNormalBlanks && distances.filter(distance => distance <= .47).length >= 2) {
+      const recovered = levels.map((_, slot) => recoverNormalDigit(slot));
+      // A shifted row without prior reads needs independent support in all three slots.
+      if (recovered[0] !== null && recovered.every(value => value === recovered[0])) return recovered;
+    }
+    return levels.map(() => null);
   }
   const goldLevels = known.filter((level) => level > 0 && level < 10);
   if ((whiteDigits || (layout === 'normal' && check?.faintSeven)) && check) {
@@ -629,6 +646,8 @@ export function suggestOutlinedRow(source: Outline, layout: SkillLayout, example
     return null;
   });
   const missing = read.indexOf(null);
+  const recoverNormal = layout === 'normal' && check?.recoverNormalBlanks &&
+    missing >= 0 && missing === read.lastIndexOf(null) && hasNormalSeparators(best!);
   if (layout === 'append' && missing >= 0 && missing === read.lastIndexOf(null)) {
     const {levels, distances, positions, y} = best!;
     const level = levels[missing], match = distances[missing], x = positions[missing];
@@ -811,6 +830,8 @@ export function suggestOutlinedRow(source: Outline, layout: SkillLayout, example
       }
     }
   }
+  if (recoverNormal && read.every((level, slot) => slot === missing || level === best!.levels[slot]))
+    read[missing] = recoverNormalDigit(missing);
   if (check.traceAppend && mode === 'append') {
     const {positions, y, levels} = best!;
     const digits = [...new Set([...known, ...contenders])];

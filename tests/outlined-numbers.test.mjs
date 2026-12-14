@@ -3,7 +3,7 @@ import test from 'node:test';
 import {appendAngularTemplates, appendDigitTemplates} from '../dist/append-digit-templates.js';
 import {emptyLearning, suggestReading} from '../dist/workflow-images.js';
 import {
-  addOutlineExamples, emptyOutlinePack, hasNormalNineTail, recheckNormalMiddleNine, trainOutlinedRow, suggestOutlinedRow,
+  addOutlineExamples, emptyOutlinePack, hasNormalNineTail, recheckNormalEightOrNine, trainOutlinedRow, suggestOutlinedRow,
   validateOutlinePack, outlinedPixels, emptyOutlineCoins, suggestOutlinedCoins, validateOutlineCoins, addOutlinedCoins, trainOutlinedCoins,
 } from '../dist/outlined-numbers.js';
 
@@ -22,6 +22,8 @@ function mask(levels, dx = 0, dy = 0, mode = 'normal') {
     for (let yy = -4; yy <= 4; yy++) for (let xx = -14; xx <= 4; xx++) {
       if (level === 0 && Math.abs(yy) < 2 && Math.abs(xx) < 4) mark(white, x + xx, y + yy);
       if (level === 7 && (yy <= -3 && Math.abs(xx) <= 4 || Math.abs(xx + yy / 2) <= 1))
+        mark(gold, x + xx, y + yy);
+      if (level === 8 && Math.abs(xx) < 5 && (Math.abs(xx) >= 3 || yy === -4 || yy === 0 || yy === 4))
         mark(gold, x + xx, y + yy);
       if (level === 9 && Math.abs(xx) < 5 && (yy < -2 || yy > 2 || xx > 2)) mark(gold, x + xx, y + yy);
       if (level === 10 && ((xx >= -12 && xx <= -10) || (Math.abs(xx) < 5 && (Math.abs(xx) > 2 || Math.abs(yy) > 2)))) {
@@ -78,10 +80,60 @@ test('a normal middle nine is confirmed only when nearby source crops agree', ()
   for (let y = 24; y < 32; y++) for (let x = 22; x < 26; x++)
     nine.data.set([245, 220, 98, 255], (y * nine.width + x) * 4);
 
-  assert.equal(recheckNormalMiddleNine((_x, y) => y === 84 ? eight : blank, 85, 87), 8);
-  assert.equal(recheckNormalMiddleNine(() => nine, 85, 87), 9);
-  assert.equal(recheckNormalMiddleNine((_x, y) => y === 87 ? nine : eight, 85, 87), null);
-  assert.equal(recheckNormalMiddleNine(() => blank, 85, 87), null);
+  assert.equal(recheckNormalEightOrNine((_x, y) => y === 84 ? eight : blank, 85, 87), 8);
+  assert.equal(recheckNormalEightOrNine(() => nine, 85, 87), 9);
+  assert.equal(recheckNormalEightOrNine((_x, y) => y === 87 ? nine : eight, 85, 87), null);
+  assert.equal(recheckNormalEightOrNine(() => blank, 85, 87), null);
+});
+
+test('normal skill recovery requires two separators and source evidence for a weak eight or nine', () => {
+  const examples = [7, 8, 9, 10].flatMap(level => {
+    const levels = [level, level, level];
+    return trainOutlinedRow(mask(levels), 'normal', levels);
+  });
+  const eight = goldLoops(true, true);
+  const nine = goldLoops(true, false);
+  for (let y = 24; y < 32; y++) for (let x = 22; x < 26; x++)
+    nine.data.set([245, 220, 98, 255], (y * nine.width + x) * 4);
+
+  // Simulate a noisy normalized middle digit, with a clear crop in the original image.
+  const noise = [[84,88],[84,89],[83,83],[82,83],[89,84],[91,82],[83,84],[91,88],
+    [86,82],[84,91],[91,87],[86,87],[91,90],[84,93],[92,83],[85,85],[87,84],[82,93],
+    [85,87],[87,92],[83,92],[89,92],[88,90]];
+  for (const [level, glyph, rival] of [[8, eight, nine], [9, nine, eight]]) {
+    const levels = [level, level, level];
+    const outline = mask(levels);
+    for (const [x, y] of noise) outline.gold[y * outline.width + x] ^= 1;
+    const options = {crop:() => glyph, uncertain:() => {}};
+    const blank = [level, null, level];
+
+    assert.deepEqual(suggestOutlinedRow(outline, 'normal', examples, options), blank);
+    assert.deepEqual(suggestOutlinedRow(outline, 'normal', examples, {...options, recoverNormalBlanks:true}), levels);
+    assert.deepEqual(suggestOutlinedRow(outline, 'normal', examples, {
+      ...options, recoverNormalBlanks:true, crop:() => rival,
+    }), blank);
+    assert.notDeepEqual(suggestOutlinedRow({...outline, white:new Uint8Array(outline.white.length)}, 'normal',
+      examples, {...options, recoverNormalBlanks:true}), levels);
+  }
+});
+
+test('a displaced normal row with a competing middle stencil needs source evidence for every slot', () => {
+  const levels = [8, 8, 8];
+  const outline = mask(levels, 0, -4);
+  const lookalike = mask(levels);
+  lookalike.gold[82 * width + 82] ^= 1;
+  outline.gold[78 * width + 82] ^= 1;
+  const examples = [...trainOutlinedRow(mask(levels), 'normal', levels),
+    ...trainOutlinedRow(mask([9, 9, 9]), 'normal', [9, 9, 9]),
+    trainOutlinedRow(lookalike, 'normal', [8, 6, 8])[1]];
+  const eight = goldLoops(true, true);
+  const blank = goldLoops(false, false);
+  const options = {crop:() => eight, uncertain:() => {}, realignNormal:true};
+  assert.deepEqual(suggestOutlinedRow(outline, 'normal', examples, options), [null, null, null]);
+  assert.deepEqual(suggestOutlinedRow(outline, 'normal', examples, {...options, recoverNormalBlanks:true}), levels);
+  assert.deepEqual(suggestOutlinedRow(outline, 'normal', examples, {
+    ...options, recoverNormalBlanks:true, crop:x => x > 83 && x < 90 ? blank : eight,
+  }), [null, null, null]);
 });
 
 test('original normal skill glyphs can correct confident 5 and 9 lookalikes', () => {

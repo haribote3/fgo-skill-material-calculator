@@ -3,7 +3,7 @@ import { CONFIG, detectScreenLayout, H, W, type Screen } from './layout-core.js'
 import { addLocalReference, imageDigest, localImageFeature } from './local-references.js';
 import { featureDistances, isId, MAX_REFS, validateLibrary, type Feature, type Rect, type Reference } from './recognition-core.js';
 import { alignedPortraitRegions, atlasPortraitRegion, FACE_VARIANT_PREFIX, emptyServantReferences, exchangePortraitRegions, portraitRegion, suggestServant, validateServantReferences, type PortraitFeatures } from './servant-references.js';
-import { addOutlineExamples, emptyOutlinePack, hasNormalNineTail, outlinedPixels, recheckNormalMiddleNine, suggestOutlinedRow, trainOutlinedRow, validateOutlinePack, type AppendDigitTrace, type Outline, type OutlinePack } from './outlined-numbers.js';
+import { addOutlineExamples, emptyOutlinePack, hasNormalNineTail, outlinedPixels, recheckNormalEightOrNine, suggestOutlinedRow, trainOutlinedRow, validateOutlinePack, type AppendDigitTrace, type Outline, type OutlinePack } from './outlined-numbers.js';
 import { emptyTemplates, extractCountGlyphs, MAX_COUNT_TEMPLATES, mergeTemplates, recognizeCount, templateCoverage, trainCount, validateTemplates, type Glyph, type TemplatePack } from './count-core.js';
 import { itemCountTemplates } from './item-count-templates.js';
 import { numberGlyphAlternatives, type NumberSegmentation } from './item-number.js';
@@ -515,6 +515,7 @@ export function suggestReading(row: Reading, pack: Learning, partialAtlas = fals
           fallbackExamples: fallbackSkillTemplates(screen),
           recheck,
           resolveCloseSix: digitMode === 'calculator',
+          recoverNormalBlanks: digitMode === 'calculator',
           confirmAppendDigit: slot => { confirmedAppendDigits.add(slot); },
           guardSmallDigits,
           traceAppend: row.appendTrace ? slots => {
@@ -569,7 +570,7 @@ export function suggestReading(row: Reading, pack: Learning, partialAtlas = fals
     }
     if (digitMode === 'calculator' && digitCrop && row.screen === 'normal' && detected.every(entry => !observed(entry))) {
       const shifted = suggestOutlinedRow(outline, 'normal', fallbackSkillTemplates('normal'), {
-        crop: digitCrop, realignNormal: true, uncertain: () => {},
+        crop: digitCrop, realignNormal: true, recoverNormalBlanks: true, uncertain: () => {},
       });
       for (const [i, value] of shifted.entries()) if (value !== null) detected[i] = {value, candidates:null};
     }
@@ -621,7 +622,7 @@ export function suggestReading(row: Reading, pack: Learning, partialAtlas = fals
     if (digitMode === 'calculator' && digitCrop && row.screen === 'normal' &&
         detected[0].value === 8 && detected[1].value === 9 && detected[2].value === 8) {
       const position = detected[1].position;
-      const value = position ? recheckNormalMiddleNine(digitCrop, position.x, position.y) : null;
+      const value = position ? recheckNormalEightOrNine(digitCrop, position.x, position.y) : null;
       detected[1] = {value, candidates: value === null ? [8, 9] : null};
     }
     if (digitCrop) row.levelCandidates = detected.map(entry => entry.candidates);
