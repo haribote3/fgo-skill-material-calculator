@@ -821,6 +821,8 @@ try:
         normal['9']['items'].extend({'item':entry,'amount':1} for entry in [gold,silver,piece,monument,unrelated])
         append={str(level):{'qp':200,'items':[]} for level in range(1,10)}
         early_servants=[{'id':i,'collectionNo':i,'name':f'テスト{i}','type':'normal'} for i in range(1,141)]
+        early_servants[65].update(name='アン・ボニー＆メアリー・リード',className='rider')
+        early_servants[130].update(name='アン・ボニー＆メアリー・リード',className='archer')
         early_servants[136].update(name='テスト・アルトリア137',className='archer')
         routes={
             '/export/JP/basic_servant.json':early_servants+[{'id':100100,'collectionNo':268,'name':'検証サーヴァント','className':'saber','type':'normal'}],
@@ -838,6 +840,7 @@ try:
             (284,'アルトリア・キャスター','caster'),(386,'アルトリア・キャスター','berserker'),
             (314,'光のコヤンスカヤ','assassin'),(334,'闇のコヤンスカヤ','foreigner'),
             (216,'ジャンヌ・ダルク','archer'),(219,'ジャンヌ・ダルク〔オルタ〕','berserker'),
+            (247,'アルジュナ〔オルタ〕','berserker'),(357,'スカサハ＝スカディ','ruler'),
             (261,'宮本武蔵','berserker'),
             (501,'同名候補','saber'),(502,'同名候補','saber'),
         ]:
@@ -849,6 +852,13 @@ try:
             }
 
         def check_servant_search(name, choices):
+            for query in ('水す','水ｽｶ','水スカ'):
+                name.fill(query)
+                expect(choices.locator('option')).to_have_text(['裁 スカサハ＝スカディ'])
+            name.fill('ジュナオ')
+            expect(choices.locator('option')).to_have_text(['狂 アルジュナ〔オルタ〕'])
+            name.fill('アンメア')
+            expect(choices.locator('option')).to_have_text(['騎 アン・ボニー＆メアリー・リード','弓 アン・ボニー＆メアリー・リード'])
             name.fill('水着じゃんぬ')
             expect(choices.locator('option')).to_have_text(['弓 ジャンヌ・ダルク','狂 ジャンヌ・ダルク〔オルタ〕'])
             name.fill('水着武')
@@ -2781,13 +2791,16 @@ try:
         add_name.fill('コヤン')
         add_choices.select_option('314')
         plan_page.get_by_role('button',name='この内容で確定').click()
-        for code in ('216','219'):
+        for alias,code in [('水着ジャンヌ','216'),('水着ジャンヌ','219'),('水スカ','357'),('ジュナオ','247')]:
             plan_page.locator('#addServant').click()
-            add_name.fill('水着ジャンヌ')
+            add_name.fill(alias)
             add_choices.select_option(code)
             plan_page.get_by_role('button',name='この内容で確定').click()
         goals=plan_page.locator('#goalServant')
         goal_query=plan_page.locator('#goalSearch')
+        for alias,label in [('水スカ','裁 スカサハ＝スカディ'),('ジュナオ','狂 アルジュナ〔オルタ〕')]:
+            goal_query.fill(alias)
+            expect(goals.locator('option')).to_have_text([label])
         goal_query.fill('水着ジャンヌ')
         expect(goals.locator('option')).to_have_text(['弓 ジャンヌ・ダルク','狂 ジャンヌ・ダルク〔オルタ〕'])
         for query in ('光のコヤンスカヤ','光コヤン'):

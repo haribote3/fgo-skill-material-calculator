@@ -18,6 +18,8 @@ test('shared summer aliases keep all variants and require an explicit choice', (
     ['水着ワルキューレ', ['359', '360', '361']],
     ['バゲ子', ['310', '391']],
     ['コヤン', ['314', '334']],
+    ['アンメア', ['131', '66']],
+    ['イリヤ', ['136', '286']],
   ]) {
     assert.deepEqual(matches(alias), ids, alias);
     assert.equal(resolve(alias), '', alias);
@@ -35,12 +37,22 @@ test('added summer and regular nicknames resolve to the same labels as master na
     ['水着式', '448', '月 玉兎'],
     ['水着利休', '487', '降 ダイナマイト利休'],
     ['神ジュナ', '247', '狂 アルジュナ〔オルタ〕'],
+    ['ジュナオ', '247', '狂 アルジュナ〔オルタ〕'],
+    ['水ｽｶ', '357', '裁 スカサハ＝スカディ'],
+    ['水伊吹', '355', '狂 伊吹童子'],
+    ['水メリュ', '390', '裁 メリュジーヌ'],
+    ['水キャス', '386', '狂 アルトリア・キャスター'],
+    ['剣ジル', '9', '剣 ジル・ド・レェ'],
+    ['レジライ', '172', '騎 クリストファー・コロンブス'],
   ]) {
     assert.deepEqual(matches(alias), [id], alias);
     assert.equal(resolve(alias), id, alias);
     assert.equal(directory.entry(id).label, label);
     assert.ok(matches(directory.entry(id).name).includes(id));
   }
+  assert.deepEqual(matches('水す'), ['357']);
+  assert.equal(resolve('水す'), '');
+  assert.ok(!matches('水').includes('357'));
   assert.deepEqual(matches('ばさと'), ['386']);
   assert.equal(resolve('ばさと'), '');
   assert.ok(!matches('バ').includes('386'));

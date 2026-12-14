@@ -1,6 +1,6 @@
 # サーヴァント名検索で追加した通称
 
-水着系 **127種類**、その他 **30種類**を追加しました。通称辞書は合計 **166種類**です。
+水着系 **127種類**、その他 **30種類**を追加しました。この時点で通称辞書は **166種類**です。
 
 「水着アルトリア」は弓・騎・裁・狂の4騎に、「水着ワルキューレ」はスルーズ・ヒルド・オルトリンデの3騎に対応します。候補が複数ある場合は一覧から選べます。
 
@@ -114,3 +114,65 @@
 | 392 | 詐 ケット・クー・ミコケル | 水着バーヴァン・シー、水着トリ子、水着トリスタン、バーヴァン・シー、トリ子 |
 
 図鑑番号、正式名称、クラスは同梱の日本版カタログで照合しました。最近の水着霊基は Atlas Academy のサーヴァント詳細のプロフィールとスキルも確認しています。 [日本版カタログ](../data/atlas-face-catalog.json) · [Atlas Academy](https://api.atlasacademy.io/)
+
+## 短い通称の追加
+
+**50種類**を追加し、通称辞書は合計 **216種類**になりました。
+
+「水スカ」は No.357 の水着スカディに対応します。「アンメア」は騎・弓、「イリヤ」は術・弓の両方を候補に表示します。
+
+表の「利用者の表記」は、短縮形を利用者から受け取り、対応先を攻略資料とマスターで照合したものです。「利用者の用例」は、このプロジェクトのやり取りで実際に指定された表記です。同名の別霊基にも使われる語は両方に登録しました。
+
+| 図鑑番号 | クラス・正式名称 | 追加した通称 | 用例・対応先 |
+| --- | --- | --- | --- |
+| 4 | 剣 アルトリア・ペンドラゴン〔リリィ〕 | セイバーリリィ | [攻略表](https://github.com/liuhaotian9420/fgo-streamlit/blob/090837d80bcab03e09201bfcdf8cc6a13bc61ad8/pages/fgo_ranking.html) |
+| 9 | 剣 ジル・ド・レェ | 剣ジル | [攻略表](https://github.com/liuhaotian9420/fgo-streamlit/blob/090837d80bcab03e09201bfcdf8cc6a13bc61ad8/pages/fgo_ranking.html) |
+| 32 | 術 ジル・ド・レェ | 術ジル | [攻略表](https://github.com/liuhaotian9420/fgo-streamlit/blob/090837d80bcab03e09201bfcdf8cc6a13bc61ad8/pages/fgo_ranking.html) |
+| 38 | 術 クー・フーリン | クーフーリン(術) | [攻略表](https://github.com/liuhaotian9420/fgo-streamlit/blob/090837d80bcab03e09201bfcdf8cc6a13bc61ad8/pages/fgo_ranking.html) |
+| 61 | 術 エリザベート・バートリー〔ハロウィン〕 | ハロエリ | [攻略表](https://github.com/liuhaotian9420/fgo-streamlit/blob/090837d80bcab03e09201bfcdf8cc6a13bc61ad8/pages/fgo_ranking.html) |
+| 66 | 騎 アン・ボニー＆メアリー・リード | アンメア | [攻略表](https://github.com/liuhaotian9420/fgo-streamlit/blob/090837d80bcab03e09201bfcdf8cc6a13bc61ad8/pages/fgo_ranking.html) |
+| 78 | 槍 アルトリア・ペンドラゴン〔オルタ〕 | ランサーオルタ | [攻略表](https://github.com/liuhaotian9420/fgo-streamlit/blob/090837d80bcab03e09201bfcdf8cc6a13bc61ad8/pages/fgo_ranking.html) |
+| 90 | 剣 ネロ・クラウディウス〔ブライド〕 | ネロブライド | [攻略表](https://github.com/liuhaotian9420/fgo-streamlit/blob/090837d80bcab03e09201bfcdf8cc6a13bc61ad8/pages/fgo_ranking.html) |
+| 91 | 剣 両儀式 | 両儀式(剣) | [攻略表](https://github.com/liuhaotian9420/fgo-streamlit/blob/090837d80bcab03e09201bfcdf8cc6a13bc61ad8/pages/fgo_ranking.html) |
+| 92 | 殺 両儀式 | 両儀式(殺) | [攻略表](https://github.com/liuhaotian9420/fgo-streamlit/blob/090837d80bcab03e09201bfcdf8cc6a13bc61ad8/pages/fgo_ranking.html) |
+| 98 | 狂 クー・フーリン〔オルタ〕 | クーフーリンオルタ | [攻略表](https://github.com/liuhaotian9420/fgo-streamlit/blob/090837d80bcab03e09201bfcdf8cc6a13bc61ad8/pages/fgo_ranking.html) |
+| 102 | 槍 李書文 | 李書文(槍) | [攻略表](https://github.com/liuhaotian9420/fgo-streamlit/blob/090837d80bcab03e09201bfcdf8cc6a13bc61ad8/pages/fgo_ranking.html) |
+| 109 | 殺 エミヤ〔アサシン〕 | エミヤアサシン | [攻略表](https://github.com/liuhaotian9420/fgo-streamlit/blob/090837d80bcab03e09201bfcdf8cc6a13bc61ad8/pages/fgo_ranking.html) |
+| 115 | 騎 坂田金時 | 坂田金時(騎) | [攻略表](https://github.com/liuhaotian9420/fgo-streamlit/blob/090837d80bcab03e09201bfcdf8cc6a13bc61ad8/pages/fgo_ranking.html) |
+| 119 | 槍 アルトリア・ペンドラゴン | 槍アルトリア | [攻略表](https://github.com/liuhaotian9420/fgo-streamlit/blob/090837d80bcab03e09201bfcdf8cc6a13bc61ad8/pages/fgo_ranking.html) |
+| 126 | 剣 ベディヴィエール | ベディ | [攻略表](https://github.com/liuhaotian9420/fgo-streamlit/blob/090837d80bcab03e09201bfcdf8cc6a13bc61ad8/pages/fgo_ranking.html) |
+| 129 | 弓 アルトリア・ペンドラゴン | 弓アルトリア | 利用者の用例 |
+| 131 | 弓 アン・ボニー＆メアリー・リード | アンメア | [攻略表](https://github.com/liuhaotian9420/fgo-streamlit/blob/090837d80bcab03e09201bfcdf8cc6a13bc61ad8/pages/fgo_ranking.html) |
+| 136 | 術 イリヤスフィール・フォン・アインツベルン | イリヤ | [攻略表](https://github.com/liuhaotian9420/fgo-streamlit/blob/090837d80bcab03e09201bfcdf8cc6a13bc61ad8/pages/fgo_ranking.html) |
+| 138 | 剣 エリザベート・バートリー〔ブレイブ〕 | ブレエリ | [攻略表](https://github.com/liuhaotian9420/fgo-streamlit/blob/090837d80bcab03e09201bfcdf8cc6a13bc61ad8/pages/fgo_ranking.html) |
+| 177 | 殺 ニトクリス | ニトクリス殺 | 利用者の用例 |
+| 183 | 槍 パールヴァティー | パール | [攻略表](https://github.com/liuhaotian9420/fgo-streamlit/blob/090837d80bcab03e09201bfcdf8cc6a13bc61ad8/pages/fgo_ranking.html) |
+| 194 | 術 シバの女王 | ミドキャス | [攻略表](https://github.com/liuhaotian9420/fgo-streamlit/blob/090837d80bcab03e09201bfcdf8cc6a13bc61ad8/pages/fgo_ranking.html) |
+| 172 | 騎 クリストファー・コロンブス | レジライ | [攻略表](https://github.com/liuhaotian9420/fgo-streamlit/blob/090837d80bcab03e09201bfcdf8cc6a13bc61ad8/pages/fgo_ranking.html) |
+| 223 | 剣 ディルムッド・オディナ | 剣ディル | [攻略表](https://github.com/liuhaotian9420/fgo-streamlit/blob/090837d80bcab03e09201bfcdf8cc6a13bc61ad8/pages/fgo_ranking.html) |
+| 225 | 術 酒呑童子 | 酒呑童子(術) | [攻略表](https://github.com/liuhaotian9420/fgo-streamlit/blob/090837d80bcab03e09201bfcdf8cc6a13bc61ad8/pages/fgo_ranking.html) |
+| 235 | 殺 李書文 | 李書文(殺) | [攻略表](https://github.com/liuhaotian9420/fgo-streamlit/blob/090837d80bcab03e09201bfcdf8cc6a13bc61ad8/pages/fgo_ranking.html) |
+| 241 | 騎 司馬懿〔ライネス〕 | ライネス | [攻略表](https://github.com/liuhaotian9420/fgo-streamlit/blob/090837d80bcab03e09201bfcdf8cc6a13bc61ad8/pages/fgo_ranking.html) |
+| 244 | 月 大いなる石像神 | ジナコ | [攻略表](https://github.com/liuhaotian9420/fgo-streamlit/blob/090837d80bcab03e09201bfcdf8cc6a13bc61ad8/pages/fgo_ranking.html) |
+| 247 | 狂 アルジュナ〔オルタ〕 | ジュナオ | [投稿の記録](https://github.com/MasatakaKudou/make_atmosphere_dictionary/blob/6bcbf09c113f6d6dcd96ad5ee255c8f45babc5f5/atmosphere/isshuu/isshuu.csv#L86)・[攻略表](https://github.com/liuhaotian9420/fgo-streamlit/blob/090837d80bcab03e09201bfcdf8cc6a13bc61ad8/pages/fgo_ranking.html#L47) |
+| 253 | 騎 レオナルド・ダ・ヴィンチ | ダヴィンチ(騎) | [攻略表](https://github.com/liuhaotian9420/fgo-streamlit/blob/090837d80bcab03e09201bfcdf8cc6a13bc61ad8/pages/fgo_ranking.html) |
+| 265 | 裁 アルトリア・ペンドラゴン | 水着獅子王 | [攻略表](https://github.com/liuhaotian9420/fgo-streamlit/blob/090837d80bcab03e09201bfcdf8cc6a13bc61ad8/pages/fgo_ranking.html) |
+| 270 | 剣 アストルフォ | 剣トルフォ | [攻略表](https://github.com/liuhaotian9420/fgo-streamlit/blob/090837d80bcab03e09201bfcdf8cc6a13bc61ad8/pages/fgo_ranking.html) |
+| 280 | 槍 ロムルス＝クィリヌス | 神祖ロムルス | [攻略表](https://github.com/liuhaotian9420/fgo-streamlit/blob/090837d80bcab03e09201bfcdf8cc6a13bc61ad8/pages/fgo_ranking.html) |
+| 286 | 弓 イリヤスフィール・フォン・アインツベルン | イリヤ | [攻略表](https://github.com/liuhaotian9420/fgo-streamlit/blob/090837d80bcab03e09201bfcdf8cc6a13bc61ad8/pages/fgo_ranking.html) |
+| 305 | 裁 アムール〔カレン〕 | カレン | [攻略表](https://github.com/liuhaotian9420/fgo-streamlit/blob/090837d80bcab03e09201bfcdf8cc6a13bc61ad8/pages/fgo_ranking.html) |
+| 326 | 騎 エリザベート・バートリー〔シンデレラ〕 | シンエリ | [攻略表](https://github.com/liuhaotian9420/fgo-streamlit/blob/090837d80bcab03e09201bfcdf8cc6a13bc61ad8/pages/fgo_ranking.html) |
+| 336 | 分 マナナン・マク・リール〔バゼット〕 | バゼット | [攻略表](https://github.com/liuhaotian9420/fgo-streamlit/blob/090837d80bcab03e09201bfcdf8cc6a13bc61ad8/pages/fgo_ranking.html) |
+| 346 | 裁 ジェームズ・モリアーティ | モリアーティ(裁) | [攻略表](https://github.com/liuhaotian9420/fgo-streamlit/blob/090837d80bcab03e09201bfcdf8cc6a13bc61ad8/pages/fgo_ranking.html) |
+| 355 | 狂 伊吹童子 | 水伊吹 | [編成例](https://github.com/Laplace321/Laplace/blob/1ee45a81efeb235fe65275322c769f8e1e9913f6/server/data/guides/coronation_berserker.md#L68)・[クラス対応](https://github.com/Makima04/fgautoplay/blob/e9de70c4ec0f7c24da9cc449eb5fd5de4aa108d4/rust/crates/fgo-scene/src/support.rs#L626) |
+| 357 | 裁 スカサハ＝スカディ | 水スカ、スカディ裁 | 利用者の表記・[対応先の攻略表](https://github.com/liuhaotian9420/fgo-streamlit/blob/090837d80bcab03e09201bfcdf8cc6a13bc61ad8/pages/fgo_ranking.html#L93-L100)・利用者の用例 |
+| 369 | 分 グレゴリー・ラスプーチン | ラスプーチン | [攻略表](https://github.com/liuhaotian9420/fgo-streamlit/blob/090837d80bcab03e09201bfcdf8cc6a13bc61ad8/pages/fgo_ranking.html) |
+| 370 | 讐 ニトクリス〔オルタ〕 | ニトクリスオルタ | [攻略表](https://github.com/liuhaotian9420/fgo-streamlit/blob/090837d80bcab03e09201bfcdf8cc6a13bc61ad8/pages/fgo_ranking.html) |
+| 384 | 剣 メドゥーサ | メドゥーサ(剣) | [攻略表](https://github.com/liuhaotian9420/fgo-streamlit/blob/090837d80bcab03e09201bfcdf8cc6a13bc61ad8/pages/fgo_ranking.html) |
+| 386 | 狂 アルトリア・キャスター | 水キャス | 利用者の表記・[対応先の攻略表](https://github.com/liuhaotian9420/fgo-streamlit/blob/090837d80bcab03e09201bfcdf8cc6a13bc61ad8/pages/fgo_ranking.html#L93-L100) |
+| 387 | 騎 鈴鹿御前〔サマバケ〕 | 鈴鹿御前サマパケ | 利用者の用例 |
+| 390 | 裁 メリュジーヌ | 水メリュ | 利用者の表記・[対応先の攻略記事](https://github.com/filekit-co/wikitoday-front/blob/97d9837d5c24f7b8ebdd9623207f23d22d94071b/src/lib/data/2023-08-16/FGO-Strategy-Swimsui/JA.md) |
+| 399 | 弓 雑賀孫一 | 雑賀孫一弓 | 利用者の用例 |
+| 416 | 分 ひびき＆千鍵 | ひびちか | [攻略表](https://github.com/liuhaotian9420/fgo-streamlit/blob/090837d80bcab03e09201bfcdf8cc6a13bc61ad8/pages/fgo_ranking.html) |
+| 417 | 獣 エレシュキガル | スペースエレシュキガル | [攻略表](https://github.com/liuhaotian9420/fgo-streamlit/blob/090837d80bcab03e09201bfcdf8cc6a13bc61ad8/pages/fgo_ranking.html) |
+| 485 | 騎 雑賀孫一 | 雑賀孫一騎 | 利用者の用例 |
