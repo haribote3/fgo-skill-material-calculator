@@ -39,7 +39,7 @@ def read_face(filename, directory):
 
 def verify_gallery(browser, origin, catalog_text, directory, pack, count):
     """Compare the reference records returned by both routes in fresh browser contexts."""
-    def load(use_pack):
+    def load(use_pack, worker):
         requests = []
         context = browser.new_context()
         try:
@@ -60,10 +60,13 @@ def verify_gallery(browser, origin, catalog_text, directory, pack, count):
             context.route(ASSET_ROOT + '*', face_route)
             page = context.new_page()
             page.goto(origin + '/license.txt')
-            gallery = page.evaluate('''async () => {
-                const {loadAtlasFaceGallery} = await import('./atlas-face-gallery.js');
-                return loadAtlasFaceGallery(() => {}, new AbortController().signal);
-            }''')
+            gallery = page.evaluate('''async worker => {
+                const {atlasFaceGalleryInWorker, loadAtlasFaceGallery} = await import('./atlas-face-gallery.js');
+                if (worker && (typeof Worker === 'undefined' || typeof OffscreenCanvas === 'undefined'))
+                    throw new Error('Worker and OffscreenCanvas are required for the comparison');
+                const load = worker ? atlasFaceGalleryInWorker : loadAtlasFaceGallery;
+                return load(() => {}, new AbortController().signal);
+            }''', worker)
         finally:
             context.close()
         if gallery['partial'] or gallery['missing']:
@@ -73,11 +76,13 @@ def verify_gallery(browser, origin, catalog_text, directory, pack, count):
             raise ValueError(f'Expected {expected} face image requests, received {len(requests)}')
         return gallery['references']
 
-    original = load(False)
-    packed = load(True)
-    if original != packed:
-        raise ValueError('The packed gallery differs from the image-based gallery')
-    print(f'Gallery parity: {len(original):,} matching references; PNG requests {count:,} -> 0')
+    original = load(False, False)
+    for worker in (False, True):
+        packed = load(True, worker)
+        legacy = load(False, worker) if worker else original
+        if original != legacy or legacy != packed:
+            raise ValueError('The packed gallery or Worker differs from the image-based gallery')
+    print(f'Gallery parity (main thread and Worker): {len(original):,} matching references; PNG requests {count:,} -> 0')
 
 
 def main():
