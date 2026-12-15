@@ -534,6 +534,74 @@ tbody tr:last-child td {
   grid-template-columns: repeat(2,minmax(0,1fr));
   gap: .6rem;
 }
+.owned-servants {
+  min-width: 0;
+  padding-bottom: .75rem;
+  margin-bottom: .9rem;
+  border-bottom: 1px solid var(--line);
+}
+.owned-servants summary {
+  cursor: pointer;
+  font-weight: 650;
+  overflow-wrap: anywhere;
+}
+.owned-servants > summary { min-height: 36px; }
+.owned-actions { margin-block: .65rem; }
+.owned-copies { display: grid; gap: .65rem; }
+.owned-copy {
+  min-width: 0;
+  padding: .7rem .85rem;
+  border: 1px solid var(--line);
+  border-radius: 14px;
+  background: var(--surface-low);
+}
+.owned-check {
+  display: flex;
+  align-items: center;
+  min-height: 44px;
+  gap: .55rem;
+  cursor: pointer;
+}
+.owned-check input {
+  width: 1.15rem;
+  height: 1.15rem;
+  margin: 0;
+  accent-color: var(--primary);
+}
+.owned-copy-check { color: var(--on-surface); }
+.owned-levels {
+  display: flex;
+  flex-wrap: wrap;
+  column-gap: 1rem;
+  row-gap: .1rem;
+  margin-bottom: .5rem;
+  font-size: .88rem;
+  color: var(--muted);
+  overflow-wrap: anywhere;
+}
+.owned-editor > summary { padding-block: .25rem; }
+.owned-editor-form {
+  display: grid;
+  gap: .6rem;
+  margin-top: .65rem;
+}
+.owned-mode-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 16rem), 1fr));
+  gap: .8rem;
+  align-items: start;
+}
+.owned-mode {
+  min-width: 0;
+  margin: 0;
+  padding: .4rem .65rem .55rem;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+}
+.owned-mode > button { margin-top: .45rem; }
+.owned-mode .skill-row { grid-template-columns: 1.5rem repeat(2, minmax(0, 1fr)); }
+.owned-mode .owned-current-only { grid-template-columns: 1.5rem minmax(0, 1fr); }
+.owned-editor-form > .status:empty { display: none; }
 .skill-group:not(:first-child) {
   margin-top: 1.2rem;
 }

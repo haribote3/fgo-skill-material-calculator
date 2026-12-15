@@ -12,6 +12,8 @@ import { loadAtlasClassIcons, type AtlasClassIcon } from './servant-class.js';
 import { loadMaterialIcons, matchMaterialIcon } from './atlas-material-icons.js';
 import {emptyStockUpdateHistory, patchStock, stockUpdateHistory, stockUpdateReview, type StockUpdateHistory} from './stock-refresh.js';
 import { normalizeServantQuery, servantSearchDirectory, unknownServantClass } from './servant-search.js';
+import { countOwnedIndividuals, MAX_WORKFLOW_INDIVIDUALS, ownedIndividualId, projectOwnedIndividuals, readOwnedGroups, selectedOwnedCopies, type OwnedPlan } from './owned-servants.js';
+import { renderOwnedServantControls, type OwnedObservation } from './owned-servant-controls.js';
 import type { Reference } from './recognition-core.js';
 import type { SkillLevel } from './skill-core.js';
 const el = <T extends HTMLElement = HTMLElement>(id: string) => document.getElementById(id) as T;
@@ -87,7 +89,8 @@ let atlasFaceRequest: AbortController | undefined, atlasFacesStarted = false, at
 let atlasFaceMessage = '', atlasFaceRetryNeeded = false;
 const atlasFacePreference = 'fgo-preload-atlas-faces';
 const pendingEdits = new Map<string, Reading>();
-let learning = emptyLearning(), plan: Plan = emptyPlan(), result: Result | null = null;
+let learning = emptyLearning(), plan: OwnedPlan = emptyPlan(), result: Result | null = null;
+let resultCopyNumbers = new Map<string, number>();
 let stockUpdates = emptyStockUpdateHistory();
 let stockUpdateBatch: {rows: ItemReading[]; images: number; duplicateFiles: number} | undefined;
 const newStockUpdateState = () => ({deselected: new Set<string>(), saved: false, message: '', error: false});
@@ -108,12 +111,13 @@ async function refreshVerifiedLearning() {
   return recognitionLearning();
 }
 let selected = '', revision = 0, saving: Promise<void> = Promise.resolve(), calculating = false, intake = false, ready = false;
-let view = 'import', nextPickerReview = false, manualIndex = 0;
+let view = 'import', nextPickerReview = false;
 type ReviewKind = 'servant' | 'normal' | 'append' | 'items';
 let reviewKind: ReviewKind = 'servant';
 let pendingReviewKind: ReviewKind | undefined;
 let calculationReview: ReviewKind | 'goals' | undefined;
-let calculationUnread: Omit<ReadSkill, 'value'> | undefined;
+let calculationUnread: (Omit<ReadSkill, 'value'> & {copyId?: string}) | undefined;
+let calculationUnselected = '';
 let resultAssumesUnread = false;
 const reviewChanges = new Map<ReviewKind, {pending: Set<string>; added: Set<string>}>();
 const views = ['import', 'review', 'goals', 'results'];
@@ -153,11 +157,19 @@ function prefetch(ids: string[]) {
   if (ids.length) void atlas.prefetch(ids, atlasPeople).catch(() => {});
 }
 function automaticScope(): SkillScope {
-  const modes = new Set(allRows().filter(row => row.screen !== 'items' && recognizedCode(row) && !removedServants.has(recognizedCode(row)) &&
+  const modes = new Set(allRows().filter(row => row.screen !== 'items' && recognizedCode(row) && !plan.ownedGroups?.[recognizedCode(row)] && !removedServants.has(recognizedCode(row)) &&
     (row.verified || row.values.some(value => value !== null))).map(modeOf));
+  for (const [code, group] of Object.entries(plan.ownedGroups ?? {})) {
+    const base = plan.individuals.find(person => person.collectionNo === code);
+    for (const copy of selectedOwnedCopies(group, base)) {
+      if (copy.normal.some(level => level !== null) || copy.normalTargets?.some(level => level !== null)) modes.add('normal');
+      if (copy.append.some(level => level !== null) || copy.appendTargets?.some(level => level !== null) ||
+        base?.appendTargets.some(level => level !== 10 && level !== null)) modes.add('append');
+    }
+  }
   return modes.size === 2 ? 'both' : modes.values().next().value ?? savedScope ??
-    (plan.individuals.some(person => person.append.some(level => (level ?? 1) > 1) ||
-      person.appendTargets.some(level => level !== 10)) ? 'both' : 'normal');
+    (plan.individuals.some(person => !plan.ownedGroups?.[person.collectionNo] && (person.append.some(level => (level ?? 1) > 1) ||
+      person.appendTargets.some(level => level !== 10))) ? 'both' : 'normal');
 }
 function syncScope() {
   const automatic = automaticScope();
@@ -428,7 +440,7 @@ function showView(target: string) {
 function chooseFiles(review = false) { if (!ready || intake)
   return; nextPickerReview = review; picks.click(); }
 function renderSavedPlanAction() {
-  const count = plan.individuals.length;
+  const count = countOwnedIndividuals(plan);
   el('savedPlanActions').hidden = !ready || count === 0;
   el('savedPlanCount').textContent = count ? `登録済み ${fmt(count)}騎` : '';
   el('calculateSavedPlan').hidden = !ready || !count || intake || captures.size > 0;
@@ -591,10 +603,10 @@ async function importFiles(files: File[], fromReview: boolean) {
   }
 }
 function manualRow(c: Capture) {
-  if (!c.screen)
+  if (!c.screen || c.rows.length)
     return;
-  const key = `${c.sha}:manual-${++manualIndex}`;
-  const base = { key, source: c.file.name, sha: c.sha, row: -1, column: manualIndex, preview: c.preview, code: '', count: null, verified: false };
+  const key = `${c.sha}:manual-1`;
+  const base = { key, source: c.file.name, sha: c.sha, row: -1, column: 0, preview: c.preview, code: '', count: null, verified: false };
   const row: Reading = c.screen === 'items' ? { ...base, screen: c.screen, values: [] }
     : { ...base, screen: c.screen, values: Array(slotCount[c.screen === 'normal' ? 'normal' : 'append']).fill(null) };
   showEditor([row], () => { c.rows.push(row); renderCaptures(); refreshReviewIndicators(); });
@@ -615,6 +627,7 @@ function groupRows(rows: Reading[]) {
 const levelText = (level: number | null) => level === null ? '未読' : level === 0 ? '－' : String(level);
 const shownSkillLevel = (level: number) => level === 0 ? '未開放' : `Lv.${level}`;
 function savedSkillDifferences(code: string, mode: SkillMode, levels: readonly (number | null)[]) {
+  if (plan.ownedGroups?.[code]) return [];
   const saved = plan.individuals.find(person => person.collectionNo === code)?.[mode];
   return levels.flatMap((read, slot) => {
     const previous = saved?.[slot];
@@ -1109,7 +1122,8 @@ function blocksSkillCalculation(mode: SkillMode, candidates: readonly number[] |
 function reviewEntries(kind: ReviewKind, rows: Reading[]) {
   const items = kind === 'items', stats = kind === 'normal' || kind === 'append';
   const name = (id: string) => items ? materials.get(id) : servantSearch.entry(id)?.label;
-  return groupRows(displayKind(kind, rows)).map(batch => {
+  return groupRows(displayKind(kind, rows)).flatMap(batch => !items && plan.ownedGroups?.[recognizedCode(batch[0])] ?
+    batch.map(row => [row]) : [batch]).map(batch => {
     const code = recognizedCode(batch[0]);
     const missingName = !name(code);
     const modes = items ? [] : (stats ? [kind] : skillModes).flatMap(mode => {
@@ -1250,6 +1264,14 @@ function renderReview() {
     const editButton = button('修正', edit, 'quiet review-edit');
     editButton.setAttribute('aria-label', `「${label}」を修正`);
     operations.append(editButton);
+    const owned = items ? undefined : plan.ownedGroups?.[code];
+    const linkedCopy = owned?.copies.find(copy => (modeOf(row) === 'normal' ? copy.normalSource : copy.appendSource) === row.key);
+    if (owned) operations.append(button('所持個体を確認', () => {
+      selected = code;
+      if (!goalMatches(code)) resetGoalFilters();
+      showView('goals');
+      focusOwnedCopy(linkedCopy?.id);
+    }, 'quiet'));
     if (skillDifferences.length) operations.append(button('育成目標で確認', () => {
       selected = code;
       if (!goalMatches(code)) resetGoalFilters();
@@ -1491,6 +1513,10 @@ function showEditor(batch: Reading[], onSaved?: () => void, initial = batch[0], 
 function saveGoalPerson(person: Individual) {
   const saved = plan.individuals.find(p => p.collectionNo === person.collectionNo);
   if (saved) return saved;
+  if (countOwnedIndividuals(plan) >= MAX_WORKFLOW_INDIVIDUALS) {
+    setStatus('saveStatus', '所持個体の登録上限に達しています。', true);
+    return;
+  }
   const added = newServant(person.collectionNo);
   plan.individuals.push(added);
   return added;
@@ -1502,6 +1528,38 @@ function goalMatches(code: string, query = normalizeServantQuery(goalSearch.valu
 function resetGoalFilters() {
   goalSearch.value = '';
   goalClass.value = '';
+}
+function ownedObservations(code: string) {
+  const observations: Record<SkillMode, OwnedObservation[]> = {normal: [], append: []};
+  const used = new Set(Object.entries(plan.ownedGroups ?? {}).flatMap(([other, group]) => other === code ? [] :
+    group.copies.flatMap(copy => [copy.normalSource, copy.appendSource])));
+  for (const row of allRows()) {
+    if (row.screen === 'items' || recognizedCode(row) !== code || used.has(row.key)) continue;
+    const mode = modeOf(row);
+    const values = row.values.map((value, slot) => blocksSkillCalculation(mode, row.levelCandidates?.[slot]) ? null : value);
+    if (values.every(value => value === null)) continue;
+    const namePending = row.code ? '' : '（名前未確定）';
+    const position = row.row < 0 ? '手入力' : `${row.row + 1}行 ${row.column + 1}列`;
+    observations[mode].push({key: row.key, values, label: `${row.source} ${position}${namePending}`});
+  }
+  return observations;
+}
+function focusOwnedCopy(copyId?: string, mode?: SkillMode, slot?: number) {
+  const root = el('ownedServantControls');
+  const details = root.querySelector<HTMLDetailsElement>('details');
+  if (!details) return;
+  details.open = true;
+  const editor = [...details.querySelectorAll<HTMLDetailsElement>('details[data-owned-editor]')]
+    .find(item => item.dataset.ownedEditor === copyId);
+  const focus = () => {
+    const current = mode && slot !== undefined ? editor?.querySelector<HTMLElement>(
+      `[data-owned-mode="${mode}"][data-owned-slot="${slot + 1}"][data-owned-field="current"]`) : null;
+    (current ?? editor?.querySelector<HTMLElement>('summary') ?? details.querySelector<HTMLElement>('summary'))?.focus();
+  };
+  if (editor && !editor.open) {
+    editor.addEventListener('toggle', focus, {once: true});
+    editor.open = true;
+  } else focus();
 }
 function renderGoals() {
   syncScope();
@@ -1521,7 +1579,8 @@ function renderGoals() {
     Number(a.collectionNo) - Number(b.collectionNo));
   const filtered = !!(query || goalClass.value);
   el('goalFilterSummary').hidden = !filtered;
-  if (filtered) setStatus('goalFilterCount', `${visible.length}騎 ／ 全${people.length}騎`);
+  const unit = people.some(person => (snapshot.ownedGroups?.[person.collectionNo]?.copies.length ?? 1) > 1) ? '種類' : '騎';
+  if (filtered) setStatus('goalFilterCount', `${visible.length}${unit} ／ 全${people.length}${unit}`);
   const list = el<HTMLSelectElement>('goalServant');
   if (!visible.some(p => p.collectionNo === selected))
     selected = visible[0]?.collectionNo ?? '';
@@ -1533,19 +1592,42 @@ function renderGoals() {
   el<HTMLButtonElement>('removeServant').disabled = !selected;
   const bulkApply = el<HTMLButtonElement>('bulkApply');
   bulkApply.disabled = !visible.length;
-  bulkApply.textContent = visible.length ? `${filtered ? '表示中の' : '全'}${visible.length}騎に適用` : '適用対象なし';
+  bulkApply.textContent = visible.length ? `${filtered ? '表示中の' : '全'}${visible.length}${unit}${unit === '種類' ? 'の共通目標' : ''}に適用` : '適用対象なし';
   el<HTMLButtonElement>('calculate').disabled = !people.length || calculating || intake;
   el<HTMLInputElement>('qp').value = String(plan.qp ?? '');
-  const root = el('skillGoals'), person = visible.find(p => p.collectionNo === selected);
+  const root = el('goalSkillFields'), controls = el('ownedServantControls'), person = visible.find(p => p.collectionNo === selected);
+  controls.hidden = !person;
   if (!person) {
+    controls.replaceChildren();
     root.replaceChildren(node('p', filtered ? '検索条件を変更してください。' :
       'スクショの読み取り結果から登録するか、「追加」でサーヴァントを選んでください。', 'empty'));
     return;
   }
+  const code = person.collectionNo;
+  if (controls.dataset.servant !== code) controls.replaceChildren();
+  controls.dataset.servant = code;
+  const owned = plan.ownedGroups?.[code];
+  renderOwnedServantControls(controls, {
+    group: owned, baseline: person, name: servantCandidateLabel(code), observations: ownedObservations(code),
+    onChange: group => {
+      const groups = {...plan.ownedGroups, [code]: group};
+      try {
+        readOwnedGroups(groups, new Set([...plan.individuals.map(base => base.collectionNo), code]));
+      } catch (error) {
+        setStatus('saveStatus', errorText(error), true);
+        return;
+      }
+      saveGoalPerson(person);
+      plan.ownedGroups = groups;
+      dirty();
+      renderGoals();
+    },
+  });
+  const selectedCopies = owned ? selectedOwnedCopies(owned, person) : [];
   root.replaceChildren(...skillModes.map(mode => {
     const group = node('section', '', 'skill-group'), target = mode === 'normal' ? 'normalTargets' : 'appendTargets';
     group.append(node('h2', modeLabel[mode]));
-    const observed = allRows().filter(row => row.screen !== 'items' && recognizedCode(row) === person.collectionNo && modeOf(row) === mode);
+    const observed = owned ? [] : allRows().filter(row => row.screen !== 'items' && recognizedCode(row) === code && modeOf(row) === mode);
     const imageLevels = highestSkillLevels(observed, mode);
     const notes = node('div', '', 'status');
     const showDifferences = () => {
@@ -1556,7 +1638,7 @@ function renderGoals() {
     showDifferences();
     group.append(notes);
     const head = node('div', '', 'skill-row head');
-    head.append(node('span', '枠'), node('span', '現在'), node('span', '目標'));
+    head.append(node('span', '枠'), node('span', '現在'), node('span', owned ? '共通の目標' : '目標'));
     group.append(head);
     person[mode].forEach((value, index) => {
       const row = node('div', '', 'skill-row'), current = levelSelect(value, mode === 'append', true), goal = levelSelect(person[target][index]);
@@ -1565,6 +1647,7 @@ function renderGoals() {
       goal.setAttribute('aria-label', `${modeLabel[mode]} ${index + 1} 目標`);
       current.onchange = () => {
         const saved = saveGoalPerson(person);
+        if (!saved) { renderGoals(); return; }
         person[mode][index] = current.value === '' ? null : Number(current.value);
         saved[mode][index] = person[mode][index];
         const key = skillSlotKey(person.collectionNo, mode, index);
@@ -1573,8 +1656,20 @@ function renderGoals() {
         showDifferences();
         dirty();
       };
-      goal.onchange = () => { saveGoalPerson(person)[target][index] = Number(goal.value); dirty(); };
-      row.append(node('span', String(index + 1)), current, goal);
+      goal.onchange = () => {
+        const saved = saveGoalPerson(person);
+        if (!saved) { renderGoals(); return; }
+        saved[target][index] = Number(goal.value);
+        dirty();
+        if (owned) {
+          renderGoals();
+          root.querySelector<HTMLElement>(`[aria-label="${modeLabel[mode]} ${index + 1} 目標"]`)?.focus();
+        }
+      };
+      const copyLevel = selectedCopies[0]?.[mode][index];
+      const shownCurrent = owned ? node('span', selectedCopies.length === 1 ?
+        copyLevel == null ? '未読・未入力' : shownSkillLevel(copyLevel) : '個体別') : current;
+      row.append(node('span', String(index + 1)), shownCurrent, goal);
       group.append(row);
     });
     return group;
@@ -1596,6 +1691,7 @@ function addPerson() {
     try {
       const id = picker.code();
       if (!plan.individuals.some(p => p.collectionNo === id)) {
+        if (countOwnedIndividuals(plan) >= MAX_WORKFLOW_INDIVIDUALS) throw new Error('所持個体の登録上限に達しています。');
         plan.individuals.push(newServant(id));
         dirty();
       }
@@ -1616,7 +1712,7 @@ function applyScreenshots(saveReadings = true) {
   const confirmedPlan = saveReadings ? plan : structuredClone(plan);
   const eligible = allRows().filter(row => {
     const code = recognizedCode(row);
-    if (row.screen !== 'items') return !removedServants.has(code);
+    if (row.screen !== 'items') return !removedServants.has(code) && !confirmedPlan.ownedGroups?.[code];
     if (inlineStockUpdate.deselected.has(code)) return false;
     const item = itemDirectory.get(code);
     return item ? isSkillMaterial(item) : !ignoredItems.has(row);
@@ -1695,8 +1791,11 @@ function applyScreenshots(saveReadings = true) {
     else if (group.some(row => row.count !== null)) conflicts.add(code);
   }
   const missingNames = eligible.filter(row => !recognizedCode(row));
+  const admitted = new Set(snapshot.individuals.map(person => person.collectionNo));
+  const overLimit = countOwnedIndividuals(snapshot) >= MAX_WORKFLOW_INDIVIDUALS ? eligible.filter(row =>
+    row.screen !== 'items' && recognizedCode(row) && !admitted.has(recognizedCode(row))) : [];
   return {snapshot, evidence, missingServants: missingNames.filter(row => row.screen !== 'items'), conflicts: conflicts.size,
-    retainedStock: retainedStock.size,
+    retainedStock: retainedStock.size, overLimit,
     missingItems: missingNames.filter(row => row.screen === 'items').length};
 }
 async function runCalculation(fromReview = false, estimateUnread = false) {
@@ -1713,7 +1812,7 @@ async function runCalculation(fromReview = false, estimateUnread = false) {
     if (view === 'review') renderReview();
     if (intake) return;
   }
-  const {snapshot, evidence, missingServants, missingItems, conflicts, retainedStock} = applyScreenshots();
+  const {snapshot, evidence, missingServants, missingItems, conflicts, retainedStock, overLimit} = applyScreenshots();
   if (!snapshot.individuals.length) {
     const pending = allRows().filter(row => row.screen !== 'items' && !recognizedCode(row) &&
       (scopeChoice === 'auto' || scopeChoice === 'both' || modeOf(row) === scopeChoice));
@@ -1733,9 +1832,31 @@ async function runCalculation(fromReview = false, estimateUnread = false) {
   }
   setStatus('reviewStatus', '');
   const scope = scopeChoice === 'auto' ? automaticScope() : scopeChoice;
+  const copyNumbers = new Map<string, number>(), copyIds = new Map<string, string>();
+  const unselected: string[] = [];
+  snapshot.individuals = snapshot.individuals.flatMap(person => {
+    const group = snapshot.ownedGroups?.[person.collectionNo];
+    if (!group) return [person];
+    const projected = projectOwnedIndividuals(person, group);
+    if (!projected.length && group.selected === null) unselected.push(person.collectionNo);
+    group.copies.forEach((copy, index) => {
+      const id = ownedIndividualId(person.collectionNo, copy.id);
+      copyNumbers.set(id, index + 1);
+      copyIds.set(id, copy.id);
+    });
+    return projected;
+  });
+  if (!snapshot.individuals.length) {
+    result = null;
+    resultReadings = undefined;
+    showView('results');
+    setStatus('calculationStatus', '育成目標で計算する個体を選んでください。', true);
+    return;
+  }
   const skippedServants = missingServants.filter(row => scope === 'both' || modeOf(row) === scope).length;
+  const skippedForLimit = new Set(overLimit.filter(row => scope === 'both' || modeOf(row) === scope).map(recognizedCode)).size;
   const scopedRows = allRows().filter(row => row.screen !== 'items' && recognizedCode(row) &&
-    !removedServants.has(recognizedCode(row)) && (scope === 'both' || modeOf(row) === scope));
+    !removedServants.has(recognizedCode(row)) && !snapshot.ownedGroups?.[recognizedCode(row)] && (scope === 'both' || modeOf(row) === scope));
   if (savedScope !== scope) { savedScope = scope; save(); }
   const pendingSlots = {normal:0, append:0};
   let unreadSlots = 0;
@@ -1747,6 +1868,7 @@ async function runCalculation(fromReview = false, estimateUnread = false) {
   const savedPeople = new Map(plan.individuals.map(person => [person.collectionNo, person]));
   for (const person of snapshot.individuals) {
     const saved = savedPeople.get(person.collectionNo);
+    const copyId = copyIds.get(person.individualId);
     if (scope === 'normal') person.appendTargets.fill(null);
     if (scope === 'append') person.normalTargets.fill(null);
     for (const mode of skillModes) {
@@ -1754,12 +1876,12 @@ async function runCalculation(fromReview = false, estimateUnread = false) {
       const read = evidence.get(`${mode}:${person.collectionNo}`);
       for (const [slot, level] of person[mode].entries()) {
         if (!targets[slot]) continue;
-        const key = skillSlotKey(person.collectionNo, mode, slot);
+        const key = skillSlotKey(person.individualId, mode, slot);
         if (blocksSkillCalculation(mode, read?.candidates[slot])) {
           person[mode][slot] = null;
           pendingSlots[mode]++;
         } else if (level === null) {
-          firstUnread ??= {code: person.collectionNo, mode, slot};
+          firstUnread ??= {code: person.collectionNo, mode, slot, copyId};
           unreadSlots++;
           if (estimateUnread) {
             person[mode][slot] = 1;
@@ -1769,7 +1891,7 @@ async function runCalculation(fromReview = false, estimateUnread = false) {
           savedLevels.add(key);
         } else if (saved?.[mode][slot] != null && read?.levels[slot] != null && read.levels[slot] !== level) {
           retainedSkills[mode]++;
-        } else if (saved?.[mode][slot] == null) {
+        } else if (!copyId && saved?.[mode][slot] == null) {
           provisional.set(key, {code: person.collectionNo, mode, slot, value: level});
           if (read?.candidates[slot].length) unsettled.add(key);
         }
@@ -1796,13 +1918,15 @@ async function runCalculation(fromReview = false, estimateUnread = false) {
       return;
     result = response;
     resultScope = scope;
+    resultCopyNumbers = copyNumbers;
     calculationUnread = firstUnread;
+    calculationUnselected = unselected[0] ?? '';
     resultAssumesUnread = estimateUnread;
     for (const row of result.resources)
       materials.set(row.id, row.name);
     let provisionalIssue = false;
     for (const issue of response.issues) {
-      const key = skillSlotKey(issue.collectionNo, issue.mode, issue.slot - 1);
+      const key = skillSlotKey(issue.individualId, issue.mode, issue.slot - 1);
       assumed.delete(key);
       savedLevels.delete(key);
       if (provisional.delete(key)) provisionalIssue = true;
@@ -1822,6 +1946,8 @@ async function runCalculation(fromReview = false, estimateUnread = false) {
           '計算結果を表示できません。対象の強化データを確認してください。') :
         response.issues.length ? `部分集計。計算できた枠は ${response.computedSlots} / ${response.requestedSlots} 枠です。合計は計算済みの枠の分です。` : '',
       skippedServants ? `名前が未確定のサーヴァントカード${skippedServants}件は集計外です。` : '',
+      unselected.length ? `${response.issues.length ? '' : '部分集計。'}個体を選ぶ必要がある${unselected.length}種類のサーヴァントは集計外です。` : '',
+      skippedForLimit ? `登録上限に達したため、新たに読み取ったサーヴァント${skippedForLimit}種類は集計外です。` : '',
       pendingSlots.normal ? `レベルの確認待ちの通常スキル${pendingSlots.normal}枠は集計外です。` : '',
       pendingSlots.append ? `レベルの確認待ちのアペンドスキル${pendingSlots.append}枠は集計外です。` : '',
       !estimateUnread && unreadSlots ? `現在レベルが未読・未入力の${unreadSlots}枠は要確認です。集計から外しました。` : '',
@@ -1836,10 +1962,10 @@ async function runCalculation(fromReview = false, estimateUnread = false) {
     const unreadRow = scopedRows.find(row => row.values.includes(null));
     const unsettledMode = [...unsettled].map(key => provisional.get(key)?.mode).find(mode => mode !== undefined);
     calculationReview = skippedServants ? 'servant' : pendingSlots.normal ? 'normal' : pendingSlots.append ? 'append' :
-      firstUnread ? 'goals' : unsettledMode ||
+      firstUnread || unselected.length ? 'goals' : unsettledMode ||
       (retainedSkills.normal ? 'normal' : retainedSkills.append ? 'append' :
         missingItems || conflicts || retainedStock ? 'items' : unreadRow ? modeOf(unreadRow) : undefined);
-    calculationSummary = {notices, error: !!(response.issues.length || skippedServants || conflicts || assumed.size)};
+    calculationSummary = {notices, error: !!(response.issues.length || skippedServants || conflicts || assumed.size || unselected.length || skippedForLimit)};
     renderCalculationStatus();
     if (view === 'results')
       renderResults();
@@ -1906,17 +2032,20 @@ function renderReadingSave() {
   details.append(content);
   panel.append(details);
 }
-function applyResultReadings(target: Plan, batch: ReadingValues): ReadingValues {
+function applyResultReadings(target: OwnedPlan, batch: ReadingValues): ReadingValues {
   const recorded: ReadingValues = {skills: [], stock: []};
   const people = new Map(target.individuals.map(person => [person.collectionNo, person]));
+  let count = countOwnedIndividuals(target);
   for (const reading of batch.skills) {
     const {code, mode, slot, value} = reading;
     let person = people.get(code);
-    if (removedServants.has(code) || person?.[mode][slot] != null || clearedSkillSlots.has(skillSlotKey(code, mode, slot))) continue;
+    if (removedServants.has(code) || target.ownedGroups?.[code] || person?.[mode][slot] != null || clearedSkillSlots.has(skillSlotKey(code, mode, slot))) continue;
     if (!person) {
+      if (count >= MAX_WORKFLOW_INDIVIDUALS) continue;
       person = newServant(code);
       target.individuals.push(person);
       people.set(code, person);
+      count++;
     }
     person[mode][slot] = value;
     recorded.skills.push(reading);
@@ -1966,7 +2095,7 @@ function renderResults() {
   renderReadingSave();
   const review = el<HTMLButtonElement>('reviewCalculation');
   review.hidden = !result || !calculationReview;
-  review.textContent = calculationReview === 'goals' ? '現在レベルを確認' : '読み取りの要確認を見る';
+  review.textContent = calculationReview === 'goals' ? calculationUnread ? '現在レベルを確認' : '育成する個体を選ぶ' : '読み取りの要確認を見る';
   const estimate = el<HTMLButtonElement>('estimateUnread');
   estimate.hidden = !result || !calculationUnread;
   estimate.textContent = resultAssumesUnread ? '見積もりをやめる' : '未読をLv.1として見積もる';
@@ -2098,14 +2227,15 @@ function renderResults() {
   const breakdown = node('ul', '', 'servant-breakdown');
   const issuesByServant = new Map<string, number>();
   for (const issue of calculation.issues)
-    issuesByServant.set(issue.collectionNo, (issuesByServant.get(issue.collectionNo) ?? 0) + 1);
+    issuesByServant.set(issue.individualId, (issuesByServant.get(issue.individualId) ?? 0) + 1);
   for (const row of calculation.breakdown) {
     const card = node('li', '', 'servant-result');
     const head = node('div', '', 'servant-result-heading');
     const name = peopleLabels.get(row.collectionNo) ??
       (row.name ? servantDisplayName({id: row.collectionNo, name: row.name}) : 'サーヴァント名を確認');
-    head.append(node('h3', name));
-    const issues = issuesByServant.get(row.collectionNo) ?? 0;
+    const copyNumber = resultCopyNumbers.get(row.individualId);
+    head.append(node('h3', copyNumber ? `${name}（${copyNumber}騎目）` : name));
+    const issues = issuesByServant.get(row.individualId) ?? 0;
     if (!issues || row.qp !== 0 || row.items.length) head.append(' · ', node('span', `${fmt(row.qp)} QP`));
     if (issues) head.append(' · ', node('span', `${issues}枠未計算`));
     card.append(head);
@@ -2184,8 +2314,14 @@ on('addServant', 'click', () => { if (ready)
   addPerson(); });
 on('removeServant', 'click', () => {
   if (!selected) return;
+  const owned = plan.ownedGroups?.[selected];
+  if (owned && !window.confirm(`${servantCandidateLabel(selected)}と登録した${owned.copies.length}騎分の設定を一覧から外しますか？`)) return;
   removedServants.add(selected);
   plan.individuals = plan.individuals.filter(p => p.collectionNo !== selected);
+  if (plan.ownedGroups) {
+    delete plan.ownedGroups[selected];
+    if (!Object.keys(plan.ownedGroups).length) delete plan.ownedGroups;
+  }
   for (const mode of skillModes) for (let slot = 0; slot < slotCount[mode]; slot++)
     clearedSkillSlots.delete(skillSlotKey(selected, mode, slot));
   dirty();
@@ -2208,6 +2344,7 @@ on('bulkApply', 'click', () => {
   if (!targets.length) return;
   for (const person of targets) {
     const saved = saveGoalPerson(person);
+    if (!saved) continue;
     saved.normalTargets.fill(Number(normalBulk.value));
     saved.appendTargets.fill(Number(appendBulk.value));
   }
@@ -2222,15 +2359,17 @@ on('estimateUnread', 'click', () => {
 });
 on('reviewCalculation', 'click', () => {
   if (!result || !calculationReview) return;
-  if (calculationReview === 'goals' && calculationUnread) {
-    const {code, mode, slot} = calculationUnread;
-    selected = code;
-    if (!goalMatches(code, normalizeServantQuery(goalSearch.value))) resetGoalFilters();
+  if (calculationReview === 'goals') {
+    const {code, mode, slot, copyId} = calculationUnread ?? {};
+    selected = code ?? calculationUnselected;
+    if (!selected) return;
+    if (!goalMatches(selected, normalizeServantQuery(goalSearch.value))) resetGoalFilters();
     showView('goals');
-    el('skillGoals').querySelector<HTMLElement>(`[aria-label="${modeLabel[mode]} ${slot + 1} 現在"]`)?.focus();
+    if (plan.ownedGroups?.[selected]) focusOwnedCopy(copyId, mode, slot);
+    else if (mode && slot !== undefined)
+      el('skillGoals').querySelector<HTMLElement>(`[aria-label="${modeLabel[mode]} ${slot + 1} 現在"]`)?.focus();
     return;
   }
-  if (calculationReview === 'goals') return;
   reviewKind = calculationReview;
   el<HTMLInputElement>('reviewOnlyPending').checked = true;
   showView('review');

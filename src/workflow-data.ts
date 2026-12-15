@@ -1,4 +1,5 @@
 import { calculate, emptyPlan, materialTier, materialUses, normalizeAtlasServant, validatePlan, type Catalog, type Individual, type Level, type MaterialTier, type Plan, type Servant } from './material-core.js';
+import { countOwnedIndividuals, MAX_WORKFLOW_INDIVIDUALS, readOwnedGroups, type OwnedPlan } from './owned-servants.js';
 import { openPlannerDb, PLANNER_ENTRY, PLANNER_STORE, VERIFIED_LEARNING_ENTRY, WORKFLOW_ENTRY } from './planner-storage.js';
 import {readStockUpdateHistory, type StockUpdateHistory} from './stock-refresh.js';
 export const API = 'https://api.atlasacademy.io';
@@ -73,25 +74,44 @@ export function newServant(collectionNo: string): Individual {
   return { individualId: `svt-${collectionNo}`, collectionNo, normal: [null, null, null],
     append: [null, null, null, null, null], normalTargets: [10, 10, 10], appendTargets: [10, 10, 10, 10, 10] };
 }
-export function workflowPlan(input: unknown): Plan {
+export function workflowPlan(input: unknown): OwnedPlan {
   const plan = validatePlan(input);
-  const servants = new Map<string, Individual>();
+  const byCollection = new Map<string, Individual[]>();
   for (const person of plan.individuals) {
-    const current = servants.get(person.collectionNo);
-    const record = current ?? newServant(person.collectionNo);
-    for (const mode of skillModes) {
-      const targets = mode === 'normal' ? 'normalTargets' : 'appendTargets';
-      record[mode] = person[mode].map((lv, i) => {
-        const level = mode === 'normal' && lv === 0 ? 1 : lv;
-        const previous = current?.[mode][i] ?? null;
-        if (level === null) return previous;
-        return previous === null ? level : Math.max(level, previous);
-      });
-      record[targets] = person[targets].map((lv, i) => Math.max(lv || 10, current?.[targets][i] || 1));
-    }
-    servants.set(person.collectionNo, record);
+    const copies = byCollection.get(person.collectionNo);
+    if (copies) copies.push(person);
+    else byCollection.set(person.collectionNo, [person]);
   }
-  return { ...plan, individuals: [...servants.values()] };
+
+  const ownedGroups = readOwnedGroups((input as {ownedGroups?: unknown}).ownedGroups, new Set(byCollection.keys()));
+  const individuals: Individual[] = [];
+  for (const [code, records] of byCollection) {
+    const [first] = records;
+    individuals.push({
+      ...first,
+      individualId: `svt-${code}`,
+      normal: first.normal.map(level => level === 0 ? 1 : level),
+      normalTargets: first.normalTargets.map(level => level ?? 10),
+      appendTargets: first.appendTargets.map(level => level || 10),
+    });
+    if (records.length === 1) continue;
+    if (ownedGroups[code]) throw new Error('同じサーヴァントの所持個体が複数の形式で登録されています。');
+    ownedGroups[code] = {
+      selected: null,
+      copies: records.map((record, index) => ({
+        id: `legacy-${index + 1}`,
+        normal: record.normal.map(level => level === 0 ? 1 : level),
+        append: [...record.append],
+        normalTargets: [...record.normalTargets],
+        appendTargets: [...record.appendTargets],
+      })),
+    };
+  }
+
+  const groups = Object.values(ownedGroups);
+  const count = groups.reduce((total, group) => total + group.copies.length - 1, individuals.length);
+  if (count > MAX_WORKFLOW_INDIVIDUALS) throw new Error('所持個体の登録上限を超えています。');
+  return { ...plan, individuals, ...(groups.length ? { ownedGroups } : {}) };
 }
 export type ReadingValues = {
   code: string;
@@ -105,7 +125,7 @@ export function highestSkillLevels(rows: readonly Pick<ReadingValues, 'values'>[
     return value == null ? highest : Math.max(highest ?? 0, value);
   }, null));
 }
-export function applySkillReadings(plan: Plan, readings: ReadingValues[], {keepSaved = false} = {}) {
+export function applySkillReadings(plan: OwnedPlan, readings: ReadingValues[], {keepSaved = false} = {}) {
   const grouped = new Map<string, ReadingValues[]>();
   for (const row of readings) {
     const key = `${row.code}:${row.mode}`;
@@ -113,9 +133,11 @@ export function applySkillReadings(plan: Plan, readings: ReadingValues[], {keepS
     previous.push(row);
     grouped.set(key, previous);
   }
+  let count = countOwnedIndividuals(plan);
   for (const batch of grouped.values()) {
     const { code, mode } = batch[0];
     const prior = plan.individuals.find(person => person.collectionNo === code);
+    if (!prior && count >= MAX_WORKFLOW_INDIVIDUALS) continue;
     const person = prior ?? newServant(code);
     const observed = highestSkillLevels(batch, mode);
     person[mode] = person[mode].map((level, i) => {
@@ -127,8 +149,10 @@ export function applySkillReadings(plan: Plan, readings: ReadingValues[], {keepS
       const previous = corrected || mode === 'append' && (level ?? 1) <= 1 ? minimum : level ?? minimum;
       return Math.max(minimum, previous, read);
     });
-    if (!prior)
+    if (!prior) {
       plan.individuals.push(person);
+      count++;
+    }
   }
 }
 async function getJson(url: string): Promise<unknown> {
@@ -244,7 +268,7 @@ export class AtlasData {
 }
 export type Result = Awaited<ReturnType<AtlasData['calculate']>>;
 export async function readWorkflow(): Promise<{
-  plan: Plan;
+  plan: OwnedPlan;
   learning: unknown;
   scope?: SkillScope;
   clearedSlots?: string[];
@@ -281,8 +305,9 @@ export async function readWorkflow(): Promise<{
     db.close();
   }
 }
-export async function saveWorkflow(plan: Plan, learning: unknown, resetVerifiedLearning?: (previous: unknown) => unknown,
+export async function saveWorkflow(plan: OwnedPlan, learning: unknown, resetVerifiedLearning?: (previous: unknown) => unknown,
   scope?: SkillScope, clearedSlots?: string[], stockUpdates?: StockUpdateHistory) {
+  const validated = workflowPlan(plan);
   const db = await openPlannerDb();
   try {
     const tx = db.transaction(PLANNER_STORE, 'readwrite');
@@ -290,7 +315,7 @@ export async function saveWorkflow(plan: Plan, learning: unknown, resetVerifiedL
       tx.oncomplete = () => resolve();
       tx.onabort = () => reject(tx.error);
       const store = tx.objectStore(PLANNER_STORE);
-      store.put({ plan, learning, scope, clearedSlots, stockUpdates }, WORKFLOW_ENTRY);
+      store.put({ plan: validated, learning, scope, clearedSlots, stockUpdates }, WORKFLOW_ENTRY);
       if (resetVerifiedLearning) {
         const read = store.get(VERIFIED_LEARNING_ENTRY);
         read.onsuccess = () => {

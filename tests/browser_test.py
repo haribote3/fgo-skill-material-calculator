@@ -2386,6 +2386,100 @@ try:
         routes[servant_path]=previous_catalog
         print('PASS saved level and stock differences, duplicate and reversed imports, deliberate edits and restore')
 
+        quick.goto(origin+'/dist/index.html#goals')
+        quick.reload()
+        quick.locator('#settings').click()
+        quick.once('dialog',lambda dialog:dialog.accept())
+        owned_plan={**empty,'stock':{'701':3},'individuals':[{
+            **unread_plan['individuals'][0],'normal':[6,10,10],'append':[1,10,10,10,10]
+        }]}
+        quick.locator('#backupIn').set_input_files(json_input(owned_plan))
+        expect(quick.locator('#settingsStatus')).to_contain_text('計画を読み込みました')
+        quick.keyboard.press('Escape')
+        quick.set_viewport_size({'width':320,'height':740})
+        owned_panel=quick.locator('#ownedServantControls')
+        owned_panel.locator('details.owned-servants > summary').click()
+        quick.once('dialog',lambda dialog:dialog.accept())
+        owned_panel.get_by_role('button',name='現在値で1騎目を登録').click()
+        quick.once('dialog',lambda dialog:dialog.accept())
+        owned_panel.get_by_role('button',name='別個体を追加').click()
+        owned_checks=owned_panel.locator('[data-owned-copy]')
+        expect(owned_checks).to_have_count(2)
+        expect(owned_checks.first).not_to_be_checked()
+        expect(owned_panel).to_contain_text('育成する個体を選んでください')
+        second_editor=owned_panel.locator('[data-owned-editor]').nth(1)
+        for mode,values in [('normal',[8,10,10]),('append',[10]*5)]:
+            for slot,value in enumerate(values,1):
+                second_editor.locator(f'[data-owned-mode="{mode}"][data-owned-slot="{slot}"][data-owned-field="current"]').select_option(str(value))
+        second_editor.get_by_role('button',name='個体を保存').click()
+        expect(owned_checks.nth(1)).to_be_checked()
+        expect(owned_checks.first).not_to_be_checked()
+        assert quick.evaluate('document.documentElement.scrollWidth===innerWidth')
+        quick.locator('#calculate').click()
+        saved_totals(2,3,0)
+        expect(quick.locator('#resultData')).to_contain_text('必要QP 200')
+        expect(quick.locator('#servantBreakdown')).to_contain_text('（2騎目）',use_inner_text=False)
+
+        quick.locator('a[data-view="goals"]').click()
+        owned_checks.first.check()
+        owned_checks.nth(1).uncheck()
+        quick.locator('#calculate').click()
+        saved_totals(4,3,1)
+        expect(quick.locator('#resultData')).to_contain_text('必要QP 2,200')
+        quick.locator('a[data-view="goals"]').click()
+        owned_checks.nth(1).check()
+        quick.locator('#calculate').click()
+        saved_totals(6,3,3)
+        expect(quick.locator('#resultData')).to_contain_text('必要QP 2,400')
+        expect(quick.locator('#servantBreakdown .servant-result')).to_have_count(2)
+        expect(quick.locator('#saveStatus')).to_have_text('自動保存済み',use_inner_text=False)
+        quick.reload()
+        quick.locator('a[data-view="goals"]').click()
+        owned_panel.locator('details.owned-servants > summary').click()
+        expect(owned_checks.first).to_be_checked()
+        expect(owned_checks.nth(1)).to_be_checked()
+        second_editor.locator('summary').click()
+        second_editor.get_by_label('2騎目 通常スキルの個体別目標').check()
+        second_editor.locator('[data-owned-mode="normal"][data-owned-slot="1"][data-owned-field="target"]').select_option('9')
+        second_editor.get_by_role('button',name='個体を保存').click()
+        quick.locator('#calculate').click()
+        saved_totals(5,3,2)
+
+        quick.locator('a[data-view="import"]').click()
+        quick.locator('#screenshots').set_input_files([first,duplicate,
+            saved_photo('provisional-levels.png',b'owned-normal')])
+        expect(quick.locator('#intakeStatus')).to_contain_text('同じ画像1枚を除外')
+        quick.locator('a[data-view="goals"]').click()
+        expect(owned_checks).to_have_count(2)
+        first_editor=owned_panel.locator('[data-owned-editor]').first
+        first_editor.locator('summary').click()
+        for mode,filename in [('normal','provisional-levels.png'),('append','saved-lower.png')]:
+            source=first_editor.locator(f'[data-owned-source="{mode}"]')
+            chosen=source.locator('option').filter(has_text=filename).get_attribute('value')
+            source.select_option(chosen)
+            source.locator('xpath=ancestor::fieldset').get_by_role('button',name='画像の値を反映').click()
+        first_editor.get_by_role('button',name='個体を保存').click()
+        for mode in ['normal','append']:
+            expect(second_editor.locator(f'[data-owned-source="{mode}"] option')).to_have_count(0)
+        expect(quick.locator('#saveStatus')).to_have_text('自動保存済み')
+        quick.locator('#settings').click()
+        with quick.expect_download() as owned_download:
+            quick.locator('#backupOut').click()
+        owned_backup=json.loads(owned_download.value.path().read_bytes())
+        assert len(owned_backup['ownedGroups']['268']['selected'])==2
+        restored_copy=owned_backup['ownedGroups']['268']['copies'][0]
+        assert restored_copy['normal']==[6,4,9] and restored_copy['append']==[9,9,9,6,5]
+        assert 'normalSource' in restored_copy and 'appendSource' in restored_copy
+        quick.once('dialog',lambda dialog:dialog.accept())
+        quick.locator('#backupIn').set_input_files(json_input(owned_backup))
+        expect(quick.locator('#settingsStatus')).to_contain_text('計画を読み込みました')
+        expect(quick.locator('#saveStatus')).to_have_text('自動保存済み')
+        quick.keyboard.press('Escape')
+        quick.reload()
+        expect(owned_panel.locator('summary').first).to_contain_text('計算対象 2騎')
+        quick.set_viewport_size({'width':375,'height':812})
+        print('PASS per-servant copy selection, shared stock, separate image assignments, targets and plan restore')
+
         quick.goto(origin+'/dist/index.html')
         quick.locator('#settings').click()
         quick.once('dialog',lambda dialog:dialog.accept())
