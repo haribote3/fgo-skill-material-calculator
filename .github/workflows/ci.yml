@@ -1,4 +1,4 @@
-name: PoC validation
+name: Atlas face pack validation
 on:
   push:
   pull_request:
@@ -20,15 +20,26 @@ jobs:
         with:
           node-version: '22'
       - run: npm ci --ignore-scripts --no-audit --no-fund
-      - run: npm test
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
       - run: pip install playwright==1.57.0
+      - name: Generate the complete Atlas JP face pack and compare both load paths
+        run: |
+          browser_path=$(command -v google-chrome)
+          npm run build
+          CHROMIUM_PATH="$browser_path" python -u scripts/build-atlas-face-pack.py --verify-legacy
+      - run: npm test
       - name: Run browser tests in Chrome
         run: |
           browser_path=$(command -v google-chrome)
           CHROMIUM_PATH="$browser_path" python tests/browser_test.py
+      - uses: actions/upload-artifact@v4
+        with:
+          name: atlas-face-pack
+          path: data/atlas-face-pack.bin
+          if-no-files-found: error
+          retention-days: 7
       - uses: actions/upload-artifact@v4
         with:
           name: poc-static-build
