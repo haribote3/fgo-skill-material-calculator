@@ -45,17 +45,93 @@ function cellRegions(screen: Screen, card: Rect): Record<string, Rect> {
   return screen === 'append' ? {...regions, coinCandidate: box(x + 6, y + 99, w - 12, 22)} : regions;
 }
 
-function hasHorizontalBorder(rgba: Uint8ClampedArray, card: Rect, borderY: number, coverage = .65) {
+function hasHorizontalBorder(rgba: Uint8ClampedArray, card: Rect, borderY: number, coverage = .65, contrast = 22) {
   const sampleWidth = card.w - 32;
   for (let y = Math.max(0, borderY - 8); y <= Math.min(H - 2, borderY + 8); y++) {
     let strong = 0;
     for (let x = card.x + 16; x < card.x + card.w - 16; x++) {
       const index = (y * W + x) * 4;
-      if (pixelContrast(rgba, index, index + W * 4) > 22) strong++;
+      if (pixelContrast(rgba, index, index + W * 4) > contrast) strong++;
     }
     if (strong / sampleWidth >= coverage) return true;
   }
   return false;
+}
+
+function edgeRuns(profile: number[], top: number, threshold: number) {
+  const smooth = profile.map((_, y) => {
+    let sum = 0;
+    for (let offset = -2; offset <= 2; offset++) sum += profile[y + offset] ?? 0;
+    return sum / 5;
+  });
+  const runs: {start: number; end: number}[] = [];
+  for (let y = top; y < H;) {
+    if (smooth[y] <= threshold) { y++; continue; }
+    const start = y;
+    while (y < H && smooth[y] > threshold) y++;
+    if (y - start >= 8) runs.push({start, end: y});
+  }
+  return runs;
+}
+
+function recoverAppendFrames(rgba: Uint8ClampedArray, screen: 'append' | 'exchange', columns: number[],
+  scores: number[][][], rows: Layout['rows'], cells: Cell[]) {
+  const {w, h, pitch, top} = CONFIG[screen];
+  const contrast = 7;
+  const framed = (column: number, y: number) => {
+    if (y < top || y + h > H) return false;
+    const card = box(columns[column], y, w, h);
+    const sides = scores[column].slice(y + 12, y + h - 12);
+    const support = sides.filter(([left, right]) => left > contrast && right > contrast).length / sides.length;
+    return support >= .75 && hasHorizontalBorder(rgba, card, y, .75, contrast) &&
+      hasHorizontalBorder(rgba, card, y + h, .75, contrast);
+  };
+  const append = (row: number, column: number, y: number) => {
+    const card = box(columns[column], y, w, h);
+    cells.push({row, column, complete: true, card, regions: cellRegions(screen, card)});
+  };
+  const addRow = (y: number, found: number[]) => {
+    if (!found.length) return;
+    const row = rows.length;
+    rows.push({start: y, end: y + h, complete: true, detectedColumns: found.length});
+    for (const column of found) append(row, column, y);
+  };
+  if (!rows.some(row => row.complete)) {
+    // When few cards are visible, the row-wide median cannot supply an anchor.
+    const candidates = scores.flatMap((columnScores, column) =>
+      edgeRuns(columnScores.map(([left, right]) => Math.min(left, right)), top, contrast)
+        .flatMap(({start, end}) => end - start >= h - 15 && end - start <= h + 5 &&
+          framed(column, start - 5) ? [{column, y: start - 5}] : []));
+    if (!candidates.length) return;
+    cells.length = rows.length = 0;
+    const groups: {y: number; columns: number[]}[] = [];
+    for (const {column, y} of candidates.sort((a, b) => a.y - b.y || a.column - b.column)) {
+      const previous = groups.at(-1);
+      if (previous && y - previous.y <= 5) previous.columns.push(column);
+      else groups.push({y, columns: [column]});
+    }
+    for (const group of groups) addRow(group.y, [...new Set(group.columns)].sort((a, b) => a - b));
+    return;
+  }
+  // Fill columns in place so existing image-to-card links keep their row and column.
+  for (const [index, row] of rows.entries()) {
+    if (!row.complete || row.detectedColumns === columns.length) continue;
+    const existing = new Set(cells.filter(cell => cell.row === index).map(cell => cell.column));
+    for (const column of columns.keys()) if (!existing.has(column) && framed(column, row.start)) {
+      append(index, column, row.start);
+      row.detectedColumns++;
+    }
+  }
+  const last = rows.at(-1);
+  if (last?.complete && last.detectedColumns >= Math.ceil(columns.length / 2)) {
+    const y = Math.round(last.start + pitch), tail: number[] = [];
+    for (const column of columns.keys()) {
+      if (!framed(column, y)) break;
+      tail.push(column);
+    }
+    addRow(y, tail);
+  }
+  cells.sort((a, b) => a.row - b.row || a.column - b.column);
 }
 
 function sparseNormalTail(rgba: Uint8ClampedArray, columns: number[], scores: number[][][],
@@ -79,18 +155,17 @@ function sparseNormalTail(rgba: Uint8ClampedArray, columns: number[], scores: nu
 }
 
 export function detectLayout(rgba:Uint8ClampedArray,screen:Screen,large=false):Layout{
+  return scanLayout(rgba,screen,large,true);
+}
+
+function scanLayout(rgba:Uint8ClampedArray,screen:Screen,large:boolean, recoverAppend:boolean):Layout{
   if(rgba.length!==W*H*4||!Object.hasOwn(CONFIG,screen))throw new Error('Unsupported screen or normalized image');
   const base=CONFIG[screen],c=large && screen==='normal'?NORMAL_LARGE:base;
   const xs=Array.from({length:c.cols},(_,i)=>Math.floor(c.x+i*c.dx));
   const maxEdge=(y:number,start:number)=>{let v=0;for(let x=start;x<start+7;x++)v=Math.max(v,horizontalEdge(rgba,y,x));return v;};
   const columnScores=xs.map(x=>Array.from({length:H},(_,y)=>[maxEdge(y,x-3),maxEdge(y,x+c.w-4)]));
   const profile=Array.from({length:H},(_,y)=>median(columnScores.flatMap(v=>v[y])));
-  const smooth=profile.map((_,y)=>{let s=0;for(let d=-2;d<=2;d++)s+=profile[y+d]??0;return s/5;});
-  const runs:{start:number;end:number}[]=[];
-  for(let y=c.top;y<H;){
-    if(smooth[y]<=12){y++;continue;}const start=y;while(y<H&&smooth[y]>12)y++;
-    if(y-start>=8)runs.push({start,end:y});
-  }
+  const runs=edgeRuns(profile,c.top,12);
   const rows:Layout['rows']=[],cells:Cell[]=[],warnings:string[]=[];
   for(const r of runs){
     const length=r.end-r.start;
@@ -120,6 +195,8 @@ export function detectLayout(rgba:Uint8ClampedArray,screen:Screen,large=false):L
       rows.push({start: y, end: y + h, complete: true, detectedColumns: tail.length});
       cells.push(...tail);
     }
+  } else if (recoverAppend && (screen === 'append' || screen === 'exchange')) {
+    recoverAppendFrames(rgba, screen, xs, columnScores, rows, cells);
   }
   if(!rows.length)warnings.push('No supported rows detected; verify the selected screen and image layout.');
   if(rows.length>1)for(let i=1;i<rows.length;i++)if(rows[i].complete&&rows[i-1].complete&&Math.abs(rows[i].start-rows[i-1].start-c.pitch)>8)warnings.push('Unexpected row spacing; review all proposed regions.');
@@ -168,21 +245,25 @@ function chooseLayout(rgba: Uint8ClampedArray, layouts: Layout[]): Layout | unde
 }
 
 export function detectScreenLayout(rgba: Uint8ClampedArray, requested?: Screen): Layout | undefined {
+  if (requested === 'exchange') return {...detectLayout(rgba, 'append'), screen: requested};
+  if (requested === 'append' || requested === 'items') return detectLayout(rgba, requested);
   const normal = [detectLayout(rgba, 'normal'), detectLayout(rgba, 'normal', true)]
     .sort((a, b) => layoutScore(b) - layoutScore(a))[0];
-  const append = detectLayout(rgba, 'append');
+  if (requested === 'normal') return normal;
+  const append = scanLayout(rgba, 'append', false, false);
   const items = detectLayout(rgba, 'items');
-  const layouts = [normal, append, items];
-  if (requested === 'exchange') return {...append, screen: requested};
-  if (requested) return layouts.find(layout => layout.screen === requested);
-
-  const detected = chooseLayout(rgba, layouts);
-  if (detected?.screen !== 'items') return detected;
-  // A servant row can line up with the sides of the material grid, but a material card
-  // also has wide top and bottom edges across the gaps between the servant cards.
-  const hasWideCard = items.cells.some(({complete, card}) => complete &&
-    hasHorizontalBorder(rgba, card, card.y, .9) && hasHorizontalBorder(rgba, card, card.y + card.h, .9));
-  return hasWideCard ? items : chooseLayout(rgba, [normal, append]);
+  const selectLayout = (append: Layout) => {
+    const detected = chooseLayout(rgba, [normal, append, items]);
+    if (detected?.screen !== 'items') return detected;
+    // A material card keeps wide top and bottom edges across gaps between servant cards.
+    const hasWideCard = items.cells.some(({complete, card}) => complete &&
+      hasHorizontalBorder(rgba, card, card.y, .9) && hasHorizontalBorder(rgba, card, card.y + card.h, .9));
+    return hasWideCard ? items : chooseLayout(rgba, [normal, append]);
+  };
+  const detected = selectLayout(append);
+  if (detected && detected.screen !== 'append') return detected;
+  const recovered = detectLayout(rgba, 'append');
+  return detected ? recovered : selectLayout(recovered);
 }
 
 export function scaleRect(r:Rect,width:number,height:number):Rect{

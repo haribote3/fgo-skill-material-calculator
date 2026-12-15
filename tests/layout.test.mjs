@@ -46,6 +46,63 @@ test('append and exchange eight columns, variable scroll offset',()=>{
     assert.equal(Object.hasOwn(r.cells[0].regions,'coinCandidate'),screen==='append');
   }
 });
+
+function fadeAppendCard(data, top, column, opacity = .07) {
+  const {x,dx,w,h}=CONFIG.append, left=Math.floor(x+column*dx), background=[20,55,130];
+  for (let y=top;y<Math.min(H,top+h);y++) for (let x=left;x<left+w;x++) {
+    const i=(y*W+x)*4;
+    for (const [channel,value] of background.entries()) data[i+channel]=value+(data[i+channel]-value)*opacity;
+  }
+}
+
+test('append detection recovers a dim card and a sparse final row without filling an empty column', () => {
+  const missing=[[0,2],...Array.from({length:5},(_,column)=>[1,column+3])];
+  const data=artificial('append',[190,336],missing);
+  fadeAppendCard(data,190,3);
+  for (let column=0;column<3;column++) fadeAppendCard(data,336,column);
+  const layout=detectScreenLayout(data);
+  assert.equal(layout?.screen,'append');
+  assert.deepEqual(layout.rows.map(row=>row.detectedColumns),[7,3]);
+  assert.deepEqual(layout.cells.filter(cell=>cell.row===0).map(cell=>cell.column),[0,1,3,4,5,6,7]);
+  assert.deepEqual(layout.cells.filter(cell=>cell.row===1).map(cell=>cell.column),[0,1,2]);
+});
+
+test('append detection accepts an isolated sparse dim row when its four borders are visible', () => {
+  const data=artificial('append',[190],Array.from({length:5},(_,column)=>[0,column+3]));
+  for (let column=0;column<3;column++) fadeAppendCard(data,190,column);
+  for (const requested of [undefined,'append','exchange']) {
+    const layout=detectScreenLayout(data,requested);
+    assert.equal(layout?.screen,requested??'append');
+    assert.deepEqual(layout.cells.map(cell=>[cell.row,cell.column,cell.complete]),[[0,0,true],[0,1,true],[0,2,true]]);
+  }
+  const blank=artificial('append',[190],Array.from({length:7},(_,column)=>[0,column+1]));
+  fadeAppendCard(blank,190,0,.02);
+  assert.equal(detectScreenLayout(blank),undefined);
+  assert.equal(detectLayout(blank,'append').cells.length,0);
+});
+
+test('append recovery preserves row keys already anchored by complete rows', () => {
+  const data=artificial('append',[190,336,483]);
+  for (let column=0;column<8;column++) fadeAppendCard(data,336,column);
+  const layout=detectLayout(data,'append');
+  assert.equal(layout.rows.length,2);
+  assert.deepEqual(layout.cells.filter(cell=>cell.row===1).map(cell=>cell.column),[0,1,2,3,4,5,6,7]);
+  assert.ok(layout.cells.filter(cell=>cell.row===1).every(cell=>cell.card.y>470));
+});
+
+test('weak append candidates leave clear normal and material screen detections intact', () => {
+  const faint=artificial('append',[336,483]);
+  for (const top of [336,483]) for (let column=0;column<8;column++) fadeAppendCard(faint,top,column);
+  assert.equal(detectLayout(faint,'append').cells.filter(cell=>cell.complete).length,16);
+  for (const screen of ['normal','items']) {
+    const strong=artificial(screen,[190]);
+    const start=331*W*4;
+    strong.set(faint.subarray(start),start);
+    const layout=detectScreenLayout(strong);
+    assert.equal(layout?.screen,screen);
+    assert.equal(layout.cells.filter(cell=>cell.complete).length,CONFIG[screen].cols);
+  }
+});
 test('items: two columns, clipped top and bottom, separate name and count',()=>{
   const r=detectScreenLayout(artificial('items',[-17,124,265,406,547,688]));
   assert.equal(r?.screen,'items');

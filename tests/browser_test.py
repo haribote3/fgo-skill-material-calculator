@@ -1452,6 +1452,38 @@ try:
                 return first?.readLevels.every(level=>level===0);
             } finally { proto.fillText=drawText; }
         }""",locked_grid)
+        weak_append_grid=verification.evaluate("""async data => {
+            const source=await createImageBitmap(new Blob([Uint8Array.from(atob(data),c=>c.charCodeAt(0))]));
+            const {CONFIG}=await import('./layout-core.js');
+            const {x,dx,w}=CONFIG.append;
+            const canvas=document.createElement('canvas');
+            canvas.width=source.width; canvas.height=source.height;
+            const ctx=canvas.getContext('2d');
+            ctx.drawImage(source,0,0);
+            ctx.fillStyle='#132c63';
+            ctx.fillRect(Math.floor(x+2*dx),190,w,130);
+            ctx.fillStyle='rgba(19,44,99,.93)';
+            ctx.fillRect(Math.floor(x+3*dx),190,w,130);
+            for (let column=0;column<3;column++) {
+                const left=Math.floor(x+column*dx);
+                ctx.drawImage(source,left,190,w,130,left,336,w,130);
+                ctx.fillRect(left,336,w,130);
+            }
+            source.close();
+            return canvas.toDataURL().split(',')[1];
+        }""",locked_grid)
+        assert verification.evaluate("""async data => {
+            const {emptyLearning,inspectScreenshot}=await import('./workflow-images.js');
+            const file=new File([Uint8Array.from(atob(data),c=>c.charCodeAt(0))],'faint-append-frames.png');
+            const expected=['0:0','0:1','0:3','0:4','0:5','0:6','0:7','1:0','1:1','1:2'];
+            for (const flags of [{recoverSkillDigits:true},{recheckSkillDigits:true}]) {
+                const capture=await inspectScreenshot(file,'b'.repeat(64),emptyLearning(),undefined,true,flags);
+                const actual=capture.rows.map(row=>row.row+':'+row.column);
+                if (capture.screen!=='append' || actual.join()!==expected.join()) throw new Error(JSON.stringify(actual));
+            }
+            return true;
+        }""",weak_append_grid)
+        print('PASS faint append cards and sparse last row appear without creating a card in an empty column')
         assert verification.evaluate("""async () => {
             const {CONFIG,detectScreenLayout,W,H}=await import('./layout-core.js');
             const {appendAngularTemplates}=await import('./append-digit-templates.js');
