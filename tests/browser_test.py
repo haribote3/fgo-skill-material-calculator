@@ -1452,6 +1452,63 @@ try:
                 return first?.readLevels.every(level=>level===0);
             } finally { proto.fillText=drawText; }
         }""",locked_grid)
+        assert verification.evaluate("""async () => {
+            const {CONFIG,detectScreenLayout,W,H}=await import('./layout-core.js');
+            const {appendAngularTemplates}=await import('./append-digit-templates.js');
+            const {emptyLearning,inspectScreenshot}=await import('./workflow-images.js');
+            const {x,dx,cols,w,h}=CONFIG.append;
+            const canvas=document.createElement('canvas');
+            canvas.width=W; canvas.height=H;
+            const ctx=canvas.getContext('2d');
+            ctx.fillStyle='#132c63'; ctx.fillRect(0,0,W,H);
+            for (let column=0;column<cols;column++) {
+                const left=Math.floor(x+dx*column);
+                ctx.fillStyle='#a9a4de'; ctx.fillRect(left,190,w,130);
+                ctx.fillStyle='#172039'; ctx.fillRect(left+4,198,w-8,114);
+                ctx.fillStyle='#d9a45d'; ctx.fillRect(left+23,226,32,18);
+                ctx.fillStyle='#459afa'; ctx.fillRect(left+62,235,27,16);
+            }
+            const {cells}=detectScreenLayout(ctx.getImageData(0,0,W,H).data,'append');
+            const ten=appendAngularTemplates.find(example=>example.level===10).pixels;
+            const one=appendAngularTemplates.find(example=>example.level===1).pixels;
+            for (const {card,column} of cells) {
+                const patch=document.createElement('canvas');
+                patch.width=w; patch.height=h;
+                const digits=patch.getContext('2d');
+                const pitch=column===4?27.5:column===5?18.5:24;
+                for (let slot=0;slot<5;slot++) {
+                    const center=110-(4-slot)*pitch;
+                    digits.fillStyle='#fff';
+                    const separator=center-(column===5?pitch:(pitch+8))/2;
+                    if (slot) for (let dy=-3;dy<=3;dy++)
+                        digits.fillRect(Math.round(separator-dy*.53),91+dy,1,1);
+                    if (column===2 && slot===2) continue;
+                    if (column===5) digits.fillStyle='#ffe341';
+                    const mask=column===5?one:ten, width=column===5?11:20;
+                    for (let i=0;i<mask.length;i++) if (mask[i] && !(column===3 && slot===2 && i%width>=9)) {
+                        digits.fillRect(Math.round(center+i%width+6-width),85+Math.floor(i/width),1,1);
+                    }
+                }
+                ctx.imageSmoothingEnabled=false;
+                ctx.drawImage(patch,card.x,card.y,card.w,card.h);
+                if (column!==1 && column!==5) {
+                    ctx.fillStyle='rgba(0,0,0,.48)';
+                    ctx.fillRect(card.x+4,card.y+4,card.w-8,card.h-8);
+                }
+            }
+            const file=new File([await new Promise(resolve=>canvas.toBlob(resolve))],'dimmed-append-row.png');
+            const isMaxed=row=>row.values.join(',')==='10,10,10,10,10';
+            for (const flags of [{recoverSkillDigits:true},{recheckSkillDigits:true}]) {
+                const capture=await inspectScreenshot(file,'a'.repeat(64),emptyLearning(),undefined,true,flags);
+                if (capture.screen!=='append' || capture.rows.length!==8 ||
+                    !isMaxed(capture.rows[0]) || !isMaxed(capture.rows[1]) ||
+                    capture.rows.slice(2,5).some(isMaxed) || capture.rows[5].values.join(',')!=='1,1,1,1,1') {
+                    throw new Error(JSON.stringify(capture.rows.map(row=>row.values)));
+                }
+            }
+            return true;
+        }""")
+        print('PASS read five compact tens on dim append cards without upgrading incomplete glyphs or level ones')
         locked_section.get_by_text('この画像の検証設定',exact=True).click()
         with verification.expect_download() as append_diagnostics:
             locked_section.get_by_role('button',name='アペンド数字の診断JSONを保存').click()

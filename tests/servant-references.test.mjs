@@ -172,17 +172,20 @@ test('an incomplete Atlas gallery keeps a well-aligned face available for manual
   assert.deepEqual(suggestServant({...portrait, alignedRegions:[close, other]}, pack, true).candidates, []);
 });
 
-test('normal maxed cards compensate for a dark overlay when comparing Atlas faces', () => {
+test('maxed normal and append enhancement cards compensate for a dark overlay when comparing Atlas faces', () => {
   const bright = {...close, rgb: Array.from({length:192}, (_, i) => 108 + (i % 24) * 5)};
   const dim = {...bright, rgb: bright.rgb.map(value => Math.round(value / 2.4))};
   const portrait = {centered:dim, legacy:dim, iconRegions:[dim], alignedRegions:[dim,dim]};
   const face = ref('5', ATLAS_PILOT_VARIANT_PREFIX+'5', bright);
   const pending = [{screen:'normal',values:[10,10,10]}, {screen:'normal',values:[10,10,9]},
-    {screen:'append',values:[10,10,10,10,10]}].map(row => ({...row, code:'', verified:false, portrait}));
+    {screen:'append',values:[10,10,10,10,10]}, {screen:'append',values:[10,10,10,10,null]},
+    {screen:'append',values:[10,10,10,10,1]}, {screen:'exchange',values:[10,10,10,10,10]}]
+    .map(row => ({...row, code:'', verified:false, portrait}));
   const result = runReviewWork({learning:emptyLearning(), verified:emptyLearning(), edits:[], pending,
     servantNamesOnly:true, atlasFaces:[face]});
-  assert.deepEqual(result.pending.map(row => row.suggestedCode), ['5', undefined, undefined]);
+  assert.deepEqual(result.pending.map(row => row.suggestedCode), ['5', undefined, '5', undefined, undefined, undefined]);
   assert.deepEqual(result.pending[0].portrait.centered.rgb, dim.rgb);
+  assert.deepEqual(result.pending[2].values, [10,10,10,10,10]);
 });
 
 test('a class mark needs two distinct confident servants before it can resolve a tied face match', () => {

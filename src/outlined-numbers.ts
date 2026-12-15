@@ -43,7 +43,7 @@ const faintSevenOffsets = [[0, 0], [0, 1], [0, -1], [0, 2], [0, -2], [0, 3], [0,
 type Strip = { width: number; height: number; pixels: number[] };
 
 export function outlinedPixels(rgba: Uint8ClampedArray, width: number, height: number,
-  faintYellow = false, skillBand = false): Outline {
+  faintYellow = false, skillBand = false, recoverAppendLeftEdge = false): Outline {
   // Skill positions and retries stay within this band. Keep the four-pixel
   // halo for the edge test. The lab also reads coins and uses the full image.
   const top = skillBand ? 64 : 4;
@@ -67,6 +67,8 @@ export function outlinedPixels(rgba: Uint8ClampedArray, width: number, height: n
         far = Math.min(far, values[i + step * distance]);
       }
       evidence = Math.max(evidence, values[i] - Math.max(near, far));
+      // The bright card border can mask the leftmost stem in a dim row of five tens.
+      if (recoverAppendLeftEdge && pale && !yellow && step === 1 && x < 10) evidence = Math.max(evidence, values[i] - far);
     }
     if (evidence >= 54) (yellow ? gold : white)[i] = 1;
   }
@@ -269,6 +271,37 @@ function visibleTen(outline: Outline, x: number, y: number) {
       ink(row, 13, 16) <= 1).length >= 4;
     return stem && hook && top && bottom && hole;
   });
+}
+
+export function readsMaxedAppendRow(outline: Outline, examples: OutlineExample[]): boolean {
+  const templates = examples.filter(example => example.level === 10).map(example => packPixels(example.pixels));
+  if (!templates.length || !outline.white.some(Boolean)) return false;
+  const {slots, rightInset, baseline} = profiles.append;
+  const matches = new Map<number, boolean>();
+  const matchesTen = (x: number, y: number) => {
+    const position = y * outline.width + x;
+    const cached = matches.get(position);
+    if (cached !== undefined) return cached;
+    const pixels = packedStrip(outline, x, y, 10);
+    const found = templates.some(example => outlineDistance(pixels, example, tenCenter) <= .39) && visibleTen(outline, x, y);
+    matches.set(position, found);
+    return found;
+  };
+  // Five double-digit levels occupy less space per slot than a mixed row.
+  for (let y = baseline - 2; y <= baseline + 2; y++) for (let dx = -2; dx <= 2; dx++) {
+    const right = outline.width - rightInset + dx;
+    if (!matchesTen(right, y)) continue;
+    for (let pitch = 20; pitch <= 24; pitch += .5) {
+      const positions = Array.from({length: slots}, (_, index) => Math.round(right - index * pitch));
+      if (positions.every(x => matchesTen(x, y)) && positions.slice(1).every((x, index) =>
+        [-2, -1, 0, 1, 2].some(shift => slash(outline, (x + positions[index]) / 2 - 4 + shift, y) >= 4 / 7))) return true;
+    }
+  }
+  return false;
+}
+
+export function brightenedAppendOutline(rgba: Uint8ClampedArray, width: number, height: number): Outline {
+  return outlinedPixels(rgba.map(value => value * 2), width, height, false, true, true);
 }
 
 function skillDigitLoops({data, width, height}: ImageData, contrast: number, white = false) {

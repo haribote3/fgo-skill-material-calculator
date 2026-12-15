@@ -3,7 +3,7 @@ import { CONFIG, detectScreenLayout, H, W, type Screen } from './layout-core.js'
 import { addLocalReference, imageDigest, localImageFeature } from './local-references.js';
 import { featureDistances, isId, MAX_REFS, validateLibrary, type Feature, type Rect, type Reference } from './recognition-core.js';
 import { alignedPortraitRegions, atlasPortraitRegion, FACE_VARIANT_PREFIX, emptyServantReferences, exchangePortraitRegions, portraitRegion, suggestServant, validateServantReferences, type PortraitFeatures } from './servant-references.js';
-import { addOutlineExamples, emptyOutlinePack, hasNormalNineTail, outlinedPixels, recheckNormalEightOrNine, suggestOutlinedRow, trainOutlinedRow, validateOutlinePack, type AppendDigitTrace, type Outline, type OutlinePack } from './outlined-numbers.js';
+import { addOutlineExamples, brightenedAppendOutline, emptyOutlinePack, hasNormalNineTail, outlinedPixels, readsMaxedAppendRow, recheckNormalEightOrNine, suggestOutlinedRow, trainOutlinedRow, validateOutlinePack, type AppendDigitTrace, type Outline, type OutlinePack } from './outlined-numbers.js';
 import { emptyTemplates, extractCountGlyphs, MAX_COUNT_TEMPLATES, mergeTemplates, recognizeCount, templateCoverage, trainCount, validateTemplates, type Glyph, type TemplatePack } from './count-core.js';
 import { itemCountTemplates } from './item-count-templates.js';
 import { numberGlyphAlternatives, type NumberSegmentation } from './item-number.js';
@@ -304,12 +304,15 @@ function fallbackSkillTemplates(screen: SkillScreen) {
   if (screen === 'append') return appendSkillExamples;
   return normalSkillExamples;
 }
-export function portraitForAtlas(row: Exclude<Reading, {screen: 'items'}>, portrait: PortraitFeatures) {
-  if (row.screen !== 'normal') return portrait;
-  const levels = row.readLevels ?? row.values;
-  if (levels.length !== slotCount.normal || levels.some(value => value !== 10)) return portrait;
+function darkSkillPortrait(portrait: PortraitFeatures) {
   const {rgb} = portrait.centered;
-  if (rgb.reduce((sum, value) => sum + value, 0) / rgb.length > 96) return portrait;
+  return rgb.reduce((sum, value) => sum + value, 0) / rgb.length <= 96;
+}
+export function portraitForAtlas(row: Exclude<Reading, {screen: 'items'}>, portrait: PortraitFeatures) {
+  if (row.screen === 'exchange') return portrait;
+  const levels = row.readLevels ?? row.values;
+  if (levels.length !== slotCount[row.screen] || levels.some(value => value !== 10)) return portrait;
+  if (!darkSkillPortrait(portrait)) return portrait;
 
   // The maxed-skill overlay dims the card. Restore color only for comparison to undimmed icons.
   const brighten = (feature: Feature): Feature => ({...feature, rgb:feature.rgb.map(value => Math.min(255, Math.round(value * 2.4)))});
@@ -796,6 +799,17 @@ export async function inspectScreenshot(file: File, sha: string, pack: Learning,
         suggestReading(reading, pack, false, digitCrop, digitMode,
           digitMode && screen === 'normal' ? () => outlinedPixels(pixels, w, h, true, true) : undefined,
           digitMode === 'calculator' && scaledUp);
+        if (reading.screen === 'append' && reading.outline && reading.values.includes(null) &&
+            reading.values.every(value => value === null || value === 10) && !reading.levelCandidates?.some(Boolean)) {
+          const readMaxed = readsMaxedAppendRow(reading.outline, appendSkillExamples) ||
+            darkSkillPortrait(portrait) && readsMaxedAppendRow(brightenedAppendOutline(pixels, w, h), appendSkillExamples);
+          if (readMaxed) {
+            const levels = reading.values.map(() => 10 as const);
+            reading.values = reading.readLevels = levels;
+            reading.outlineScreen = 'append';
+            suggestServantIdentity(reading, pack);
+          }
+        }
         const candidates = reading.levelCandidates;
         if (digitMode && scaledUp && screen === 'normal' && reading.values.some(value => value !== null) && reading.values.some((value, slot) =>
             value === null && !candidates?.[slot])) {
