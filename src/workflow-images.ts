@@ -308,6 +308,14 @@ function darkSkillPortrait(portrait: PortraitFeatures) {
   const {rgb} = portrait.centered;
   return rgb.reduce((sum, value) => sum + value, 0) / rgb.length <= 96;
 }
+export function hasDarkAppendPortrait(row: Reading) {
+  return row.screen === 'append' && !!row.portrait && darkSkillPortrait(row.portrait);
+}
+export function restorePortraitBrightness(portrait: PortraitFeatures): PortraitFeatures {
+  const brighten = (feature: Feature): Feature => ({...feature, rgb:feature.rgb.map(value => Math.min(255, Math.round(value * 2.4)))});
+  return {...portrait, iconRegions:(portrait.iconRegions ?? [portrait.centered]).map(brighten),
+    alignedRegions:portrait.alignedRegions?.map(brighten)};
+}
 export function portraitForAtlas(row: Exclude<Reading, {screen: 'items'}>, portrait: PortraitFeatures) {
   if (row.screen === 'exchange') return portrait;
   const levels = row.readLevels ?? row.values;
@@ -315,9 +323,7 @@ export function portraitForAtlas(row: Exclude<Reading, {screen: 'items'}>, portr
   if (!darkSkillPortrait(portrait)) return portrait;
 
   // The maxed-skill overlay dims the card. Restore color only for comparison to undimmed icons.
-  const brighten = (feature: Feature): Feature => ({...feature, rgb:feature.rgb.map(value => Math.min(255, Math.round(value * 2.4)))});
-  return {...portrait, iconRegions:(portrait.iconRegions ?? [portrait.centered]).map(brighten),
-    alignedRegions:portrait.alignedRegions?.map(brighten)};
+  return restorePortraitBrightness(portrait);
 }
 
 export function suggestServantIdentity(row: Reading, pack: Learning, partialAtlas = false) {

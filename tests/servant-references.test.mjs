@@ -188,6 +188,53 @@ test('maxed normal and append enhancement cards compensate for a dark overlay wh
   assert.deepEqual(result.pending[2].values, [10,10,10,10,10]);
 });
 
+test('dark append faces can be identified independently of unread skill levels', () => {
+  const bright = {...close, rgb:Array.from({length:192}, (_, i) => 108 + i % 24 * 5)};
+  const dim = {...bright, rgb:bright.rgb.map(value => Math.round(value / 2.4))};
+  const berserker = feature(9, 60), archer = feature(29, 185);
+  const atlasFaces = [ref('309', ATLAS_PILOT_VARIANT_PREFIX+'309', bright)];
+  const row = {screen:'append', code:'', verified:false, values:[null,null,null,null,null],
+    portrait:{centered:dim, legacy:dim, iconRegions:[dim], alignedRegions:[dim,dim], classIcon:berserker}};
+  const run = (overrides = {}, options = {}) => runReviewWork({
+    learning:emptyLearning(), verified:emptyLearning(), edits:[], servantNamesOnly:true, atlasFaces,
+    atlasClasses:{'309':'狂'}, atlasClassIcons:[{classLabel:'狂',feature:berserker},{classLabel:'弓',feature:archer}],
+    pending:[structuredClone({...row,...overrides})], ...options,
+  }).pending[0];
+
+  const identified = run();
+  assert.equal(identified.suggestedCode, '309');
+  assert.deepEqual(identified.values, row.values);
+  assert.equal(run({}, {atlasClassIcons:[]}).suggestedCode, undefined);
+  assert.deepEqual(run({}, {atlasClassIcons:[]}).candidateIds, ['309']);
+  assert.deepEqual(run({portrait:{...row.portrait,classIcon:archer}}).candidateIds, []);
+  assert.deepEqual(run({portrait:{...row.portrait,alignedRegions:[dim,bright]}}).candidateIds, []);
+  assert.deepEqual(run({}, {atlasFacesPartial:true}).candidateIds, []);
+  assert.equal(run({nameVerified:true,code:'2'}).code, '2');
+});
+
+test('an uncertain original dark append match is demoted, but an independently aligned match is kept', () => {
+  const bright = {...close, rgb:Array.from({length:192}, (_, i) => 108 + i % 24 * 5)};
+  const dim = {...bright, rgb:bright.rgb.map(value => Math.round(value / 2.4))};
+  const alteredEyes = {...dim, rgb:dim.rgb.map((value, i) => {
+    const pixel = Math.floor(i / 3);
+    return pixel % 8 >= 1 && pixel % 8 <= 6 && Math.floor(pixel / 8) >= 1 && Math.floor(pixel / 8) <= 5 ? value + 38 : value;
+  })};
+  const run = (original, code = '') => runReviewWork({
+    learning:emptyLearning(), verified:emptyLearning(), edits:[], servantNamesOnly:true, preserveLocalCodes:!!code,
+    atlasFaces:[ref('309', ATLAS_PILOT_VARIANT_PREFIX+'309', bright),ref('2', ATLAS_PILOT_VARIANT_PREFIX+'2', original)],
+    atlasClasses:{}, pending:[{screen:'append',code,verified:false,values:[null,null,null,null,null],
+      portrait:{centered:dim,legacy:dim,iconRegions:[dim],alignedRegions:[dim,dim]}}],
+  }).pending[0];
+
+  const disputed = run(alteredEyes);
+  assert.equal(disputed.suggestedCode, undefined);
+  assert.deepEqual(disputed.candidateIds, ['309', '2']);
+  assert.equal(disputed.atlasAnchor, undefined);
+  assert.equal(run(dim).suggestedCode, '2');
+  assert.equal(run(dim, '2').code, '2');
+  assert.equal(run(alteredEyes, '2').code, '');
+});
+
 test('a class mark needs two distinct confident servants before it can resolve a tied face match', () => {
   const detailed = base => ({...feature(0, base), rgb:Array.from({length:192}, (_, i) => base + (i % 24 < 12 ? 0 : 25))});
   const atlasFaces = [15, 78, 142, 152].map((value, i) => ref(String(i + 1), ATLAS_PILOT_VARIANT_PREFIX + i, detailed(value)));

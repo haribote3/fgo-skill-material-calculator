@@ -1486,7 +1486,7 @@ try:
         print('PASS faint append cards and sparse last row appear without creating a card in an empty column')
         assert verification.evaluate("""async () => {
             const {CONFIG,detectScreenLayout,W,H}=await import('./layout-core.js');
-            const {appendAngularTemplates}=await import('./append-digit-templates.js');
+            const {appendAngularTemplates,appendDigitTemplates}=await import('./append-digit-templates.js');
             const {emptyLearning,inspectScreenshot}=await import('./workflow-images.js');
             const {x,dx,cols,w,h}=CONFIG.append;
             const canvas=document.createElement('canvas');
@@ -1502,23 +1502,27 @@ try:
             }
             const {cells}=detectScreenLayout(ctx.getImageData(0,0,W,H).data,'append');
             const ten=appendAngularTemplates.find(example=>example.level===10).pixels;
+            const commonTen=appendDigitTemplates.find(example=>example.level===10).pixels;
             const one=appendAngularTemplates.find(example=>example.level===1).pixels;
             for (const {card,column} of cells) {
                 const patch=document.createElement('canvas');
                 patch.width=w; patch.height=h;
                 const digits=patch.getContext('2d');
-                const pitch=column===4?27.5:column===5?18.5:24;
+                const scale=column===6?.85:column===7?.92:1;
+                const baseline=column===6?88:column===7?94:91;
+                const pitch=column===4?27.5:column===5?18.5:column===6?21.5:column===7?22.5:24;
                 for (let slot=0;slot<5;slot++) {
                     const center=110-(4-slot)*pitch;
                     digits.fillStyle='#fff';
                     const separator=center-(column===5?pitch:(pitch+8))/2;
                     if (slot) for (let dy=-3;dy<=3;dy++)
-                        digits.fillRect(Math.round(separator-dy*.53),91+dy,1,1);
+                        digits.fillRect(Math.round(separator-dy*.53),baseline+dy,1,1);
                     if (column===2 && slot===2) continue;
                     if (column===5) digits.fillStyle='#ffe341';
-                    const mask=column===5?one:ten, width=column===5?11:20;
+                    const mask=column===5?one:column===7?commonTen:ten, width=column===5?11:20;
                     for (let i=0;i<mask.length;i++) if (mask[i] && !(column===3 && slot===2 && i%width>=9)) {
-                        digits.fillRect(Math.round(center+i%width+6-width),85+Math.floor(i/width),1,1);
+                        digits.fillRect(Math.round(center+(i%width+6-width)*scale),
+                            Math.round(baseline+(Math.floor(i/width)-6)*scale),1,1);
                     }
                 }
                 ctx.imageSmoothingEnabled=false;
@@ -1533,7 +1537,7 @@ try:
             for (const flags of [{recoverSkillDigits:true},{recheckSkillDigits:true}]) {
                 const capture=await inspectScreenshot(file,'a'.repeat(64),emptyLearning(),undefined,true,flags);
                 if (capture.screen!=='append' || capture.rows.length!==8 ||
-                    !isMaxed(capture.rows[0]) || !isMaxed(capture.rows[1]) ||
+                    ![0,1,6,7].every(index=>isMaxed(capture.rows[index])) ||
                     capture.rows.slice(2,5).some(isMaxed) || capture.rows[5].values.join(',')!=='1,1,1,1,1') {
                     throw new Error(JSON.stringify(capture.rows.map(row=>row.values)));
                 }

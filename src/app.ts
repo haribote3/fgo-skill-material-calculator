@@ -2,7 +2,7 @@ import { emptyPlan, isInventoryReviewItem, isSkillMaterial, materialOrder, type 
 import { downloadJson, imageDigest, readLocalJson } from './local-references.js';
 import { isId } from './recognition-core.js';
 import { AtlasData, applySkillReadings, atlasFaceCollectionNo, classifyFaceFilename, highestSkillLevels, newServant, readWorkflow, saveWorkflow, servantClassRank, servantDirectoryLabels, servantDisplayName, skillModes, slotCount, workflowPlan, type NamedEntry, type Result, type SkillMode, type SkillScope } from './workflow-data.js';
-import { emptyLearning, faceIconReference, inspectScreenshot, keepFaceLearning, learnRow, loadLearning, mergeLearning, savedServantReferences, type Capture, type Reading } from './workflow-images.js';
+import { emptyLearning, faceIconReference, hasDarkAppendPortrait, inspectScreenshot, keepFaceLearning, learnRow, loadLearning, mergeLearning, savedServantReferences, type Capture, type Reading } from './workflow-images.js';
 import { reviewInWorker, smallReading } from './review-work.js';
 import { applyVerifiedLearning, parseRecognitionExamples, readVerifiedLearning, verifiedServantUpdates } from './verification-learning.js';
 import { emptyServantReferences, mergeServantReferences, validateServantReferences, type ServantReferences } from './servant-references.js';
@@ -260,6 +260,11 @@ function queueReviewEdit(row: Reading) {
   })().catch(() => setStatus('reviewStatus', '修正は保持しました。読み取り候補の更新に失敗しました。', true))
     .finally(() => { reviewScheduled = false; });
 }
+const checkedDarkAppendFaces = new WeakSet<Reading>();
+function needsDarkAppendFaceCheck(row: Reading) {
+  return row.screen === 'append' && !row.exactReference && !row.nameVerified && !checkedDarkAppendFaces.has(row) &&
+    hasDarkAppendPortrait(row);
+}
 async function refreshLoadedServantNames() {
   if (!servantRefreshPending || servantRefreshRunning || intake) return;
   servantRefreshPending = false;
@@ -275,7 +280,9 @@ async function refreshLoadedServantNames() {
     verifiedLearning = stored;
     const availableRows = allRows().filter(row => row.screen !== 'items' && row.portrait &&
       !row.verified && !row.nameVerified && !appliedRows.has(row) && !excluded.has(row.key));
-    const rows = availableRows.filter(row => !recognizedCode(row) || (recheckAutomatic && !row.code && row.suggestedCode));
+    const fullGallery = !!atlasFaces.length && !atlasFacesPartial;
+    const rows = availableRows.filter(row => !recognizedCode(row) || (recheckAutomatic && !row.code && row.suggestedCode) ||
+      fullGallery && needsDarkAppendFaceCheck(row));
     if (!rows.length) return;
     const snapshot = rows.map(smallReading);
     const reviewing = new Set(rows);
@@ -303,6 +310,7 @@ async function refreshLoadedServantNames() {
       row.candidateIds = update.candidateIds;
       row.exactReference = update.exactReference;
       row.atlasAnchor = update.atlasAnchor;
+      if (fullGallery && hasDarkAppendPortrait(row)) checkedDarkAppendFaces.add(row);
     }
     if (changed) {
       if (identityChanged) {
@@ -392,7 +400,7 @@ async function loadAtlasFaces() {
   }
 }
 function matchAtlasFaces(rows = allRows()) {
-  if (!rows.some(row => row.screen !== 'items' && row.portrait && !row.code && !row.verified)) return;
+  if (!rows.some(row => row.screen !== 'items' && row.portrait && !row.verified && (!row.code || needsDarkAppendFaceCheck(row)))) return;
   if (atlasFaces.length) servantRefreshPending = true;
   else if (!atlasFacesStarted) void loadAtlasFaces();
 }
@@ -1947,6 +1955,12 @@ async function runCalculation(fromReview = false, estimateUnread = false) {
     setStatus(status, '');
     if (view === 'review') renderReview();
     if (intake) return;
+  }
+  if ((atlasFaceRequest || servantRefreshRunning || servantRefreshPending) && allRows().some(row =>
+    !row.verified && !appliedRows.has(row) && !excluded.has(row.key) && recognizedCode(row) &&
+    needsDarkAppendFaceCheck(row) && scopeChoice !== 'normal')) {
+    setStatus(fromReview ? 'reviewStatus' : 'calculationStatus', '暗いアペンド画像のサーヴァント名を照合中です。照合が終わってから計算できます。');
+    return;
   }
   const {snapshot, evidence, missingServants, missingItems, conflicts, retainedStock, overLimit} = applyScreenshots();
   if (!snapshot.individuals.length) {

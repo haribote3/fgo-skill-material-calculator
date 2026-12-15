@@ -273,9 +273,59 @@ function visibleTen(outline: Outline, x: number, y: number) {
   });
 }
 
-export function readsMaxedAppendRow(outline: Outline, examples: OutlineExample[]): boolean {
-  const templates = examples.filter(example => example.level === 10).map(example => packPixels(example.pixels));
-  if (!templates.length || !outline.white.some(Boolean)) return false;
+function visibleSmallTen(outline: Outline, x: number, y: number, scale: number) {
+  const offset = (v: number) => Math.round(v * scale);
+  const top = y + offset(-6), height = y + offset(6) - top + 1;
+  const left = x + offset(-5), width = x + offset(5) - left + 1;
+  let stem = 0;
+  for (let dx = offset(-10); dx <= offset(-6); dx++) {
+    let length = 0;
+    for (let row = 0; row < height; row++) length += point(outline, outline.white, x + dx, top + row);
+    stem = Math.max(stem, length);
+  }
+  if (stem < offset(7)) return false;
+
+  // A small zero still needs a closed hole separate from the stem of the one.
+  const mask = Uint8Array.from({length: width * height}, (_, i) =>
+    point(outline, outline.white, left + i % width, top + Math.floor(i / width)));
+  for (let i = 0; i < mask.length; i++) {
+    if (mask[i]) continue;
+    const region = [i];
+    mask[i] = 1;
+    let border = false, minY = height, maxY = 0;
+    for (const cell of region) {
+      const col = cell % width, row = Math.floor(cell / width);
+      minY = Math.min(minY, row);
+      maxY = Math.max(maxY, row);
+      border ||= col === 0 || col === width - 1 || row === 0 || row === height - 1;
+      for (const next of [col > 0 ? cell - 1 : -1, col < width - 1 ? cell + 1 : -1,
+        row > 0 ? cell - width : -1, row < height - 1 ? cell + width : -1]) {
+        if (next >= 0 && !mask[next]) {
+          mask[next] = 1;
+          region.push(next);
+        }
+      }
+    }
+    if (!border && region.length >= 4 && region.length <= 30 && maxY - minY >= 2) return true;
+  }
+  return false;
+}
+
+function fitsMaxedAppendRow(outline: Outline, examples: OutlineExample[], scale: number) {
+  const width = 20, height = 13, left = 14, top = 6;
+  const offset = (v: number) => Math.round(v * scale);
+  const small = scale < 1;
+  const templates = examples.map(({pixels}) => {
+    if (!small) return packPixels(pixels);
+    const reduced = new Array<number>(width * height).fill(0);
+    for (const [i, pixel] of pixels.entries()) if (pixel)
+      reduced[(top + offset(Math.floor(i / width) - top)) * width + left + offset(i % width - left)] = 1;
+    return packPixels(reduced);
+  });
+  const bounds = small ? packPixels(Array.from({length: width * height}, (_, i) => {
+    const x = i % width - left, y = Math.floor(i / width) - top;
+    return Number(x >= offset(-left) && x <= offset(5) && Math.abs(y) <= offset(6));
+  })) : undefined;
   const {slots, rightInset, baseline} = profiles.append;
   const matches = new Map<number, boolean>();
   const matchesTen = (x: number, y: number) => {
@@ -283,12 +333,14 @@ export function readsMaxedAppendRow(outline: Outline, examples: OutlineExample[]
     const cached = matches.get(position);
     if (cached !== undefined) return cached;
     const pixels = packedStrip(outline, x, y, 10);
-    const found = templates.some(example => outlineDistance(pixels, example, tenCenter) <= .39) && visibleTen(outline, x, y);
+    if (bounds) for (let i = 0; i < pixels.length; i++) pixels[i] &= bounds[i];
+    const found = templates.some(example => outlineDistance(pixels, example, small ? undefined : tenCenter) <= .39) &&
+      (small ? visibleSmallTen(outline, x, y, scale) : visibleTen(outline, x, y));
     matches.set(position, found);
     return found;
   };
-  // Five double-digit levels occupy less space per slot than a mixed row.
-  for (let y = baseline - 2; y <= baseline + 2; y++) for (let dx = -2; dx <= 2; dx++) {
+  // Weak card borders can shift the crop. All five glyphs must share one baseline.
+  for (let y = baseline - 5; y <= baseline + 4; y++) for (let dx = -3; dx <= 3; dx++) {
     const right = outline.width - rightInset + dx;
     if (!matchesTen(right, y)) continue;
     for (let pitch = 20; pitch <= 24; pitch += .5) {
@@ -298,6 +350,11 @@ export function readsMaxedAppendRow(outline: Outline, examples: OutlineExample[]
     }
   }
   return false;
+}
+
+export function readsMaxedAppendRow(outline: Outline, examples: OutlineExample[]): boolean {
+  const tens = examples.filter(example => example.level === 10);
+  return !!tens.length && outline.white.some(Boolean) && [1, .95, .90, .85, .80].some(scale => fitsMaxedAppendRow(outline, tens, scale));
 }
 
 export function brightenedAppendOutline(rgba: Uint8ClampedArray, width: number, height: number): Outline {

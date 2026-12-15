@@ -10,7 +10,7 @@ import { loadAtlasClassIcons } from './servant-class.js';
 import { itemCountTemplateVersion } from './item-count-templates.js';
 import { normalizeServantQuery, servantSearchDirectory, unknownServantClass } from './servant-search.js';
 import { AtlasData, servantDisplayName, type NamedEntry } from './workflow-data.js';
-import { emptyLearning, inspectScreenshot, type Capture, type Reading } from './workflow-images.js';
+import { emptyLearning, hasDarkAppendPortrait, inspectScreenshot, type Capture, type Reading } from './workflow-images.js';
 import { learnVerifiedCapture, readVerificationFaces } from './verification-learning.js';
 import type { SkillLevel } from './skill-core.js';
 import {
@@ -1122,7 +1122,8 @@ let faceGallery: ReturnType<typeof readFaceGallery> | undefined;
 async function matchAtlasNames() {
   if (readingAtlasFaces) return;
   const unread = () => [...trials.values()].flatMap(({capture}) => capture.rows.filter(row =>
-    row.screen !== 'items' && row.portrait && !row.code && !row.suggestedCode && !facesChecked.has(row)));
+    row.screen !== 'items' && row.portrait && !row.verified && !row.nameVerified && !row.exactReference && !facesChecked.has(row) &&
+    (!row.code && !row.suggestedCode || hasDarkAppendPortrait(row))));
   if (!unread().length) return;
   readingAtlasFaces = true;
   for (const panel of imagePanels.values()) panel.refreshCandidates();
@@ -1132,15 +1133,22 @@ async function matchAtlasNames() {
     const gallery = await faceGallery;
     const rows = unread();
     if (!rows.length || !gallery.atlasFaces.length) return;
+    const snapshot = rows.map(smallReading);
     const {pending} = await reviewInWorker({
-      learning: emptyLearning(), verified: emptyLearning(), edits: [], pending: rows.map(smallReading),
-      servantNamesOnly: true, ...gallery,
+      learning: emptyLearning(), verified: emptyLearning(), edits: [], pending: snapshot,
+      servantNamesOnly: true, preserveLocalCodes: true, ...gallery,
     });
     for (const [i, row] of rows.entries()) {
       const match = pending[i];
+      const previous = snapshot[i];
       facesChecked.add(row);
-      if (row.screen === 'items' || match.screen === 'items' || row.code || row.suggestedCode) continue;
-      row.suggestedCode = match.code || match.suggestedCode;
+      if (row.screen === 'items' || match.screen === 'items' || row.verified || row.nameVerified || row.exactReference ||
+          row.code !== previous.code || row.suggestedCode !== previous.suggestedCode) continue;
+      if (row.code && gallery.atlasFacesPartial) continue;
+      if (row.suggestedCode && (gallery.atlasFacesPartial ||
+          !match.code && !match.suggestedCode && !match.candidateIds?.includes(row.suggestedCode))) continue;
+      if (row.code) row.code = match.code;
+      row.suggestedCode = row.code ? undefined : match.code || match.suggestedCode;
       row.candidateIds = [...new Set([...(match.candidateIds ?? []), ...(row.candidateIds ?? [])])].slice(0, 3);
     }
     completed = true;

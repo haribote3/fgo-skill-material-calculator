@@ -1,4 +1,4 @@
-import { learnRow, mergeLearning, portraitForAtlas, suggestReading, suggestServantIdentity, type Learning, type Reading } from './workflow-images.js';
+import { hasDarkAppendPortrait, learnRow, mergeLearning, portraitForAtlas, restorePortraitBrightness, suggestReading, suggestServantIdentity, type Learning, type Reading } from './workflow-images.js';
 import { ATLAS_PILOT_VARIANT_PREFIX, confirmsAlignedFace, rankAtlasFaces, type PortraitFeatures } from './servant-references.js';
 import { matchAtlasClassIcon, matchClassEmblem, type AtlasClassIcon, type ClassEmblem } from './servant-class.js';
 import type { Reference } from './recognition-core.js';
@@ -9,6 +9,7 @@ export type ReviewWork = {
   edits: Reading[];
   pending: Reading[];
   servantNamesOnly?: boolean;
+  preserveLocalCodes?: boolean;
   atlasFaces?: Reference[];
   atlasFacesPartial?: boolean;
   atlasClasses?: Record<string, string>;
@@ -53,6 +54,36 @@ function refineAtlasMatches(rows: Reading[], context: Reading[], faces: Referenc
     group.push(face);
     facesByClass.set(classLabel, group);
   }
+  const restoredFaces = new Map<Reading, {id: string; automatic: boolean}>();
+  const conflictingFaces = new Set<Reading>();
+  function demoteConflict(row: Reading, id: string) {
+    if (row.screen === 'items' || !row.portrait) return;
+    const original = row.code || row.suggestedCode;
+    if (!original || original === id) return;
+    const refs = facesById.get(original);
+    if (!refs?.length || confirmsAlignedFace(row.portrait, refs, faces)) return;
+    row.candidateIds = [...new Set([id, original, ...(row.candidateIds ?? [])])].slice(0, 3);
+    row.code = '';
+    row.suggestedCode = row.atlasAnchor = undefined;
+    row.atlasNear = row.atlasClosest = undefined;
+    conflictingFaces.add(row);
+  }
+  if (!partial) for (const row of rows) {
+    if (row.screen !== 'append' || row.verified || row.nameVerified || row.exactReference ||
+        !row.portrait?.alignedRegions || !hasDarkAppendPortrait(row)) continue;
+    const restored = restorePortraitBrightness(row.portrait);
+    const [best, next] = rankAtlasFaces(restored, faces);
+    const gap = (next?.distance ?? Infinity) - (best?.distance ?? Infinity);
+    if (!best || best.distance > .11 || gap < .035) continue;
+    const independentClass = independentClasses.get(row);
+    const faceClass = classes[best.id];
+    if (independentClass && faceClass && independentClass !== faceClass) continue;
+    if (!confirmsAlignedFace(restored, facesById.get(best.id) ?? [], faces)) continue;
+    restoredFaces.set(row, {id: best.id, automatic: !!independentClass && independentClass === faceClass &&
+      best.distance <= .04 && gap >= .05 && (row.candidateIds ?? []).every(id => id === best.id)});
+    // A disputed name cannot lend its class to other cards in the same screenshot.
+    demoteConflict(row, best.id);
+  }
   const emblems = new Map<string, (ClassEmblem & {row: Reading})[]>();
   for (const row of classRows) {
     if (row.screen === 'items' || row.verified || !row.portrait?.classEmblem) continue;
@@ -68,7 +99,8 @@ function refineAtlasMatches(rows: Reading[], context: Reading[], faces: Referenc
     emblems.set(key, group);
   }
   for (const row of rows) {
-    if (row.screen === 'items' || row.verified || row.nameVerified || row.exactReference || !row.portrait?.classEmblem) continue;
+    if (row.screen === 'items' || row.verified || row.nameVerified || row.exactReference ||
+        !row.portrait?.classEmblem || conflictingFaces.has(row)) continue;
     const independentClass = independentClasses.get(row);
     const suggested = row.code || row.suggestedCode;
     const conflict = !!(suggested && independentClass && classes[suggested] && classes[suggested] !== independentClass);
@@ -115,9 +147,18 @@ function refineAtlasMatches(rows: Reading[], context: Reading[], faces: Referenc
         .map(face => face.id);
     }
   }
+  for (const [row, {id, automatic}] of restoredFaces) {
+    if (row.screen === 'items' || conflictingFaces.has(row)) continue;
+    demoteConflict(row, id);
+    if (row.code || row.suggestedCode || conflictingFaces.has(row)) continue;
+    const existing = row.candidateIds ?? [];
+    row.candidateIds = [...new Set([id, ...existing])].slice(0, 3);
+    // Strong independent evidence can recover a name where the raw image gave no competing identity.
+    if (automatic && existing.every(candidate => candidate === id)) row.suggestedCode = id;
+  }
 }
 
-export function runReviewWork({learning, verified, edits, pending, servantNamesOnly, atlasFaces, atlasFacesPartial, atlasClasses, atlasClassIcons, classContext}: ReviewWork) {
+export function runReviewWork({learning, verified, edits, pending, servantNamesOnly, preserveLocalCodes, atlasFaces, atlasFacesPartial, atlasClasses, atlasClassIcons, classContext}: ReviewWork) {
   for (const edit of edits) learnRow(edit, learning);
   const references = mergeLearning(verified, learning);
   if (atlasFaces?.length) {
@@ -129,7 +170,11 @@ export function runReviewWork({learning, verified, edits, pending, servantNamesO
   const partial = !!(atlasFaces?.length && atlasFacesPartial);
   for (const row of pending) {
     if (servantNamesOnly) {
+      const priorCode = row.code;
       suggestServantIdentity(row, references, partial);
+      // Verification can use a separate reference set for each image. Keep its initial local match
+      // available for the disagreement check even though those references are not in this job.
+      if (preserveLocalCodes) row.code ||= priorCode;
     } else if (row.screen === 'items' ? itemsChanged : skillModes.has(row.screen === 'normal' ? 'normal' : 'append')) {
       const priorCode = row.code;
       suggestReading(row, references, partial);
