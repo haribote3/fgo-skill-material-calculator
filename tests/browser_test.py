@@ -2181,6 +2181,13 @@ try:
                     Object.assign(capture.rows[0],{code:'',suggestedCode:'268',portrait:undefined,
                         values:[6,4,9],readLevels:[6,4,9],levelCandidates:[]});
                 }
+                if (file.name==='reached-levels.png' || file.name==='other-unknown-levels.png') {
+                    const reached=file.name==='reached-levels.png';
+                    const values=reached ? [10,7,6] : [null,null,null];
+                    capture.rows.length=1;
+                    Object.assign(capture.rows[0],{code:'',suggestedCode:reached?'268':'137',portrait:undefined,
+                        values,readLevels:values,levelCandidates:[]});
+                }
                 if (file.name==='provisional-stock.png') {
                     capture.rows.length=1;
                     Object.assign(capture.rows[0],{code:'',suggestedCode:'701',count:0,icon:undefined});
@@ -2479,6 +2486,42 @@ try:
         expect(owned_panel.locator('summary').first).to_contain_text('計算対象 2騎')
         quick.set_viewport_size({'width':375,'height':812})
         print('PASS per-servant copy selection, shared stock, separate image assignments, targets and plan restore')
+
+        quick.goto(origin+'/dist/index.html')
+        quick.locator('#settings').click()
+        quick.once('dialog',lambda dialog:dialog.accept())
+        reached_plan={**empty,'individuals':[{
+            **unread_plan['individuals'][0],'normal':[None]*3,'normalTargets':[9,7,10]
+        }]}
+        quick.locator('#backupIn').set_input_files(json_input(reached_plan))
+        expect(quick.locator('#settingsStatus')).to_contain_text('計画を読み込みました')
+        quick.keyboard.press('Escape')
+        quick.locator('#screenshots').set_input_files([
+            saved_photo('reached-levels.png',b'reached goals'), saved_photo('other-unknown-levels.png',b'unknown servant levels'),
+            {'name':'provisional-stock.png','mimeType':'image/png','buffer':base64.b64decode(widescreen)},
+        ])
+        expect(quick.locator('#intakeSummary')).to_have_text('読み取り完了 3枚')
+        quick.locator('a[data-view="goals"]').click()
+        quick.locator('#calculate').click()
+        expect(quick.locator('#resultData')).to_contain_text('必要QP 400')
+        expect(quick.locator('#calculationStatus')).to_contain_text('計算できた枠は 3 / 6 枠です')
+        saved_totals(4,0,4)
+        reached_save=quick.locator('#resultReadingSave')
+        reached_save.get_by_text('目標到達済みの読取値（スキル2枠）',exact=True).click()
+        expect(reached_save.locator('li')).to_have_count(2)
+        expect(reached_save.locator('li').first).to_contain_text('通常スキル 1　Lv.10')
+        expect(reached_save.locator('li').nth(1)).to_contain_text('通常スキル 2　Lv.7')
+        reached_save.get_by_role('button',name='表示した読取値を育成計画に保存').click()
+        expect(reached_save).to_contain_text('スキル2枠を育成計画に保存しました')
+        assert quick.evaluate("""async () => (await (await import('./workflow-data.js')).readWorkflow()).plan.stock['701'] == null""")
+        expect(quick.locator('#calculationStatus')).to_contain_text('画像から計算した1枠のレベルは、まだ育成計画に保存されていません。')
+        expect(quick.locator('#resultData')).to_contain_text('必要QP 400')
+        quick.locator('a[data-view="goals"]').click()
+        quick.reload()
+        quick.locator('#goalServant').select_option('268')
+        for slot,value in enumerate(['10','7',''],1):
+            expect(quick.get_by_label(f'通常スキル {slot} 現在',exact=True)).to_have_value(value)
+        print('PASS current levels at and above the goal can be saved during a partial calculation')
 
         quick.goto(origin+'/dist/index.html')
         quick.locator('#settings').click()
