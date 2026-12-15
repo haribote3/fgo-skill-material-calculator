@@ -1550,6 +1550,32 @@ try:
                 proto.fillText=drawText;proto.stroke=stroke;
             }
         }""",ten_grid)
+        shifted_ten_grid=verification.evaluate("""async data => {
+            const source=await createImageBitmap(new Blob([Uint8Array.from(atob(data),c=>c.charCodeAt(0))]));
+            const canvas=document.createElement('canvas');
+            canvas.width=source.width; canvas.height=source.height;
+            const ctx=canvas.getContext('2d');
+            ctx.drawImage(source,0,0);
+            for (const [y,columns] of [[258,7],[397,7],[536,1]]) for (let col=0;col<columns;col++) {
+                const x=Math.floor(211+130.8*col)+(columns===1?-6:26);
+                ctx.fillStyle='#172039'; ctx.fillRect(x-2,y-5,87,35);
+                ctx.drawImage(source,x,y,83,28,x,y-4,83,28);
+            }
+            source.close();
+            return canvas.toDataURL().split(',')[1];
+        }""",ten_grid)
+        comparison_page=workflow.new_page()
+        comparison_page.goto(origin+'/dist/verification.html')
+        comparison_page.locator('#auditScreenshots').set_input_files({
+            'name':'shifted-normal.png','mimeType':'image/png','buffer':base64.b64decode(shifted_ten_grid)})
+        comparison=audit_image(comparison_page,'shifted-normal.png')
+        comparison.get_by_text('この画像の検証設定',exact=True).click()
+        comparison.locator('[data-audit="compare-calculator"]').click()
+        expect(comparison.locator('[data-audit="calculator-comparison-status"]')).to_have_text('判定差 2枠')
+        expect(comparison.locator('[data-audit="calculator-comparison"] tbody tr').first.locator('td')).to_have_text([
+            '1行 2列・第3枠','－','未読'])
+        comparison_page.close()
+        print('PASS ordinary skill verification compares calculator-mode discrepancies by slot')
         assert verification.evaluate("""async data => {
             const {inspectScreenshot,loadLearning}=await import('./workflow-images.js');
             const {addOutlineExamples,trainOutlinedRow}=await import('./outlined-numbers.js');
@@ -2188,6 +2214,12 @@ try:
                     Object.assign(capture.rows[0],{code:'',suggestedCode:reached?'268':'137',portrait:undefined,
                         values,readLevels:values,levelCandidates:[]});
                 }
+                if (file.name==='reading-fill-current.png') {
+                    const values=[10,7,6];
+                    capture.rows.length=1;
+                    Object.assign(capture.rows[0],{code:'',suggestedCode:'268',exactReference:false,portrait:undefined,
+                        values,readLevels:values,levelCandidates:[]});
+                }
                 if (file.name==='provisional-stock.png') {
                     capture.rows.length=1;
                     Object.assign(capture.rows[0],{code:'',suggestedCode:'701',count:0,icon:undefined});
@@ -2486,6 +2518,61 @@ try:
         expect(owned_panel.locator('summary').first).to_contain_text('計算対象 2騎')
         quick.set_viewport_size({'width':375,'height':812})
         print('PASS per-servant copy selection, shared stock, separate image assignments, targets and plan restore')
+
+        def persisted_skill_plan():
+            return quick.evaluate("""async () => (await (await import('./workflow-data.js')).readWorkflow()).plan""")
+
+        quick.locator('a[data-view="import"]').click()
+        quick.locator('#screenshots').set_input_files(saved_photo('saved-higher.png',b'direct copy update'))
+        expect(quick.locator('#intakeSummary')).to_have_text('読み取り完了 1枚')
+        quick.locator('#openReview').click()
+        quick.locator('#reviewTable').get_by_role('button',name='現在レベルを更新').click()
+        update=quick.locator('#skillUpdateDialog')
+        expect(update.get_by_role('button',name='更新して保存')).to_be_disabled()
+        update.get_by_label('反映先の個体').select_option(owned_backup['ownedGroups']['268']['copies'][0]['id'])
+        expect(update.locator('tbody tr').first.locator('td')).to_have_text(['4枠','Lv.6','Lv.8'])
+        quick.evaluate('window.holdNextWorkflowWrite=true; window.finishWorkflowWrite=undefined;')
+        update.get_by_role('button',name='更新して保存').click()
+        quick.wait_for_function('typeof window.finishWorkflowWrite === "function"')
+        quick.evaluate('window.finishWorkflowWrite(false)')
+        expect(update.locator('#skillUpdateStatus')).to_contain_text('現在レベルを保存できませんでした')
+        assert persisted_skill_plan()['ownedGroups']['268']==owned_backup['ownedGroups']['268']
+        update.get_by_role('button',name='更新して保存').click()
+        expect(update).to_be_hidden()
+        expect(quick.locator('#reviewStatus')).to_contain_text('2枠の現在レベルを保存しました')
+        expect(quick.locator('#reviewTable').get_by_role('button',name='現在レベルを更新')).to_have_count(0)
+        quick.reload()
+        restored=persisted_skill_plan()['ownedGroups']['268']
+        assert restored['copies'][0]['append']==[9,9,9,8,8]
+        assert restored['copies'][1]==owned_backup['ownedGroups']['268']['copies'][1]
+        assert restored['selected']==owned_backup['ownedGroups']['268']['selected']
+        print('PASS update a selected existing copy from Review, retry failed save and reject source reuse')
+
+        quick.goto(origin+'/dist/index.html')
+        quick.locator('#settings').click()
+        quick.once('dialog',lambda dialog:dialog.accept())
+        fill_plan={**empty,'individuals':[{
+            **unread_plan['individuals'][0],'normal':[8,3,9],'normalTargets':[9,7,10]
+        }]}
+        quick.locator('#backupIn').set_input_files(json_input(fill_plan))
+        expect(quick.locator('#settingsStatus')).to_contain_text('計画を読み込みました')
+        quick.keyboard.press('Escape')
+        quick.locator('#screenshots').set_input_files(saved_photo('reading-fill-current.png',b'fill cleared slot'))
+        expect(quick.locator('#intakeSummary')).to_have_text('読み取り完了 1枚')
+        quick.locator('a[data-view="goals"]').click()
+        quick.get_by_label('通常スキル 1 現在',exact=True).select_option('')
+        quick.get_by_role('button',name='画像の値で空欄を埋める').click()
+        expect(update.locator('tbody tr')).to_have_count(1)
+        expect(update.locator('tbody tr td')).to_have_text(['1枠','未入力','Lv.10'])
+        expect(update.get_by_role('button',name='更新して保存')).to_be_disabled()
+        update.get_by_label('画像のサーヴァント名を確認しました').check()
+        update.get_by_role('button',name='更新して保存').click()
+        expect(update).to_be_hidden()
+        quick.reload()
+        restored=persisted_skill_plan()['individuals'][0]
+        assert restored['normal']==[10,3,9] and restored['normalTargets']==[9,7,10]
+        assert quick.evaluate("""async () => !(await (await import('./workflow-data.js')).readWorkflow()).clearedSlots.includes('268:normal:1')""")
+        print('PASS fill a cleared slot from Goals without overwriting other levels or targets')
 
         quick.goto(origin+'/dist/index.html')
         quick.locator('#settings').click()

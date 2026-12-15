@@ -369,9 +369,10 @@ tbody tr:last-child td {
   display: flex;
   align-items: center;
   justify-content: flex-end;
+  flex-wrap: wrap;
   gap: .4rem;
 }
-.review-confirm,.review-edit {
+.review-confirm,.review-edit,.review-skill-update {
   padding-inline: .5rem;
   font-size: .81rem;
   white-space: nowrap;
@@ -788,6 +789,14 @@ dialog .row-actions {
 #stockUpdateDialog {
   width: min(760px,calc(100vw - 1.25rem));
 }
+#skillUpdateFields {
+  display: grid;
+  gap: .6rem;
+  margin-block: .65rem;
+}
+#skillUpdateFields select { min-width: 0; }
+#skillUpdateChanges .reading-thumbnails { margin-bottom: .6rem; }
+#skillUpdateStatus:empty { display: none; }
 #stockUpdateInline {
   margin-bottom: 1rem;
   padding: 1rem 1.15rem;

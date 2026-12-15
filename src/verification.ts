@@ -10,7 +10,7 @@ import { loadAtlasClassIcons } from './servant-class.js';
 import { itemCountTemplateVersion } from './item-count-templates.js';
 import { normalizeServantQuery, servantSearchDirectory, unknownServantClass } from './servant-search.js';
 import { AtlasData, servantDisplayName, type NamedEntry } from './workflow-data.js';
-import { emptyLearning, inspectScreenshot, type Capture } from './workflow-images.js';
+import { emptyLearning, inspectScreenshot, type Capture, type Reading } from './workflow-images.js';
 import { learnVerifiedCapture, readVerificationFaces } from './verification-learning.js';
 import type { SkillLevel } from './skill-core.js';
 import {
@@ -798,6 +798,29 @@ async function saveStockDiagnostics({capture, forced}: Trial) {
   }
 }
 
+function compareNormalLevels(check: Capture, calculator: Capture) {
+  const byPosition = (capture: Capture) => new Map(capture.rows.flatMap(row =>
+    row.screen === 'normal' ? [[`${row.row + 1}行 ${row.column + 1}列`, row] as const] : []));
+  const checked = byPosition(check), reread = byPosition(calculator);
+  const slotText = (row: Exclude<Reading, {screen: 'items'}> | undefined, slot: number) => {
+    if (!row) return 'カード未検出';
+    const value = (row.readLevels ?? row.values)[slot];
+    if (value != null) return levelText(value);
+    const candidates = [...(row.levelCandidates?.[slot] ?? [])].sort((a, b) => a - b);
+    return candidates.length ? `要確認（${candidates.join('／')}）` : '未読';
+  };
+  const differences: string[][] = [];
+  const slots = verificationSlots('normal');
+  for (const position of new Set([...checked.keys(), ...reread.keys()])) {
+    const checkRow = checked.get(position), calculatorRow = reread.get(position);
+    for (let slot = 0; slot < slots; slot++) {
+      const left = slotText(checkRow, slot), right = slotText(calculatorRow, slot);
+      if (left !== right) differences.push([`${position}・第${slot + 1}枠`, left, right]);
+    }
+  }
+  return differences;
+}
+
 function createImagePanel(sha: string, fileName: string) {
   const template = el<HTMLTemplateElement>('auditImageTemplate');
   const section = template.content.firstElementChild!.cloneNode(true) as HTMLElement;
@@ -815,6 +838,12 @@ function createImagePanel(sha: string, fileName: string) {
   const missed = control<HTMLInputElement>('missed');
   const showRead = control<HTMLInputElement>('show-read');
   const retry = control<HTMLButtonElement>('retry');
+  const compareCalculator = control<HTMLButtonElement>('compare-calculator');
+  const calculatorComparison = control('calculator-comparison');
+  const comparisonStatus = control('calculator-comparison-status');
+  const comparisonTable = control('calculator-comparison-table');
+  calculatorComparison.id = `${section.id}-calculator-comparison`;
+  compareCalculator.setAttribute('aria-controls', calculatorComparison.id);
   const diagnostics = control<HTMLButtonElement>('append-diagnostics');
   const stockDiagnostics = control<HTMLButtonElement>('stock-diagnostics');
   const confirmButton = control<HTMLButtonElement>('confirm');
@@ -834,6 +863,10 @@ function createImagePanel(sha: string, fileName: string) {
     missed.disabled = !answer || busy;
     retry.disabled = !answer || busy;
     const detected = trials.get(sha)?.capture.screen;
+    compareCalculator.hidden = detected !== 'normal' || split.value === 'holdout' ||
+      (answer !== undefined && answer.screen !== 'normal');
+    compareCalculator.disabled = busy;
+    if (compareCalculator.hidden) calculatorComparison.hidden = true;
     diagnostics.hidden = detected !== 'append' && detected !== 'exchange';
     diagnostics.disabled = busy;
     stockDiagnostics.hidden = detected !== 'items';
@@ -869,6 +902,26 @@ function createImagePanel(sha: string, fileName: string) {
     const trial = trials.get(sha), answer = answers.get(sha);
     if (trial && answer) void reread(trial, answer, answer.screen);
   };
+  compareCalculator.onclick = async () => {
+    const trial = trials.get(sha);
+    if (busy || compareCalculator.hidden || trial?.capture.screen !== 'normal') return;
+    calculatorComparison.hidden = false;
+    comparisonTable.replaceChildren();
+    comparisonStatus.textContent = '本体方式で読み取り中…';
+    setBusy(true);
+    try {
+      const capture = await inspectScreenshot(trial.capture.file, sha, emptyLearning(),
+        trial.forced ?? undefined, false, {recoverSkillDigits:true});
+      const differences = compareNormalLevels(trial.capture, capture);
+      comparisonStatus.textContent = differences.length ? `判定差 ${differences.length}枠` :
+        capture.rows.length ? '判定差はありません。' : '比較できるカードがありません。';
+      if (differences.length) comparisonTable.append(summaryTable(['位置', '読み取りチェック', '本体方式'], differences));
+    } catch (error) {
+      comparisonStatus.textContent = `比較できませんでした。 ${errorMessage(error)}`;
+    } finally {
+      setBusy(false);
+    }
+  };
   diagnostics.onclick = () => {
     const trial = trials.get(sha);
     if (trial && !busy) void saveAppendDiagnostics(trial);
@@ -894,6 +947,11 @@ function createImagePanel(sha: string, fileName: string) {
     syncControls();
     refreshCandidates();
     if (current === lastTrial && answer === lastAnswer && !changed) return;
+    if (current !== lastTrial) {
+      calculatorComparison.hidden = true;
+      comparisonStatus.textContent = '';
+      comparisonTable.replaceChildren();
+    }
     for (const row of lastTrial?.capture.rows ?? []) visibleNames.delete(row);
     lastTrial = current;
     lastAnswer = answer;

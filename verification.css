@@ -50,6 +50,8 @@
 .audit-options, .audit-original { font-size: .88rem; color: var(--muted); }
 .audit-options summary, .audit-original summary { cursor: pointer; width: fit-content; }
 .audit-options .row-actions, .audit-options .audit-settings-main { margin-top: .6rem; }
+.audit-calculator-comparison table { width: 100%; }
+.audit-calculator-comparison th, .audit-calculator-comparison td { padding: .25rem .35rem; text-align: left; }
 .audit-original img { display: block; margin-top: .5rem; width: min(100%, 640px); }
 .audit-review-heading { margin: 1.15rem 0 .75rem; }
 .audit-review-heading .status { margin: .25rem 0 0; }

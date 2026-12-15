@@ -75,6 +75,10 @@ export function projectOwnedIndividuals(base: Individual, group: OwnedGroup): In
 const copyIdPattern = /^[A-Za-z0-9_-]{1,48}$/;
 const sourcePattern = /^[a-f0-9]{64}:(?:(?:0|[1-9][0-9]{0,7}):(?:0|[1-9][0-9]{0,7})|manual-[1-9][0-9]{0,7})$/;
 
+export function isOwnedSource(value: unknown): value is string {
+  return typeof value === 'string' && sourcePattern.test(value);
+}
+
 function ownedRecord(value: unknown): Record<string, unknown> {
   if (!value || typeof value !== 'object' || Array.isArray(value)) {
     throw new Error('所持個体のデータ形式が正しくありません。');
@@ -92,7 +96,7 @@ function readLevels(value: unknown, slots: number, minimum: number): Level[] {
 }
 
 function readSource(value: unknown, seen: Set<string>) {
-  if (typeof value !== 'string' || !sourcePattern.test(value) || seen.has(value)) {
+  if (!isOwnedSource(value) || seen.has(value)) {
     throw new Error('所持個体に紐付けた画像枠が無効か、重複しています。');
   }
   seen.add(value);

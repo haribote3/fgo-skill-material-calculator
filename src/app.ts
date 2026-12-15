@@ -14,6 +14,7 @@ import {emptyStockUpdateHistory, patchStock, stockUpdateHistory, stockUpdateRevi
 import { normalizeServantQuery, servantSearchDirectory, unknownServantClass } from './servant-search.js';
 import { countOwnedIndividuals, MAX_WORKFLOW_INDIVIDUALS, ownedIndividualId, projectOwnedIndividuals, readOwnedGroups, selectedOwnedCopies, type OwnedPlan } from './owned-servants.js';
 import { renderOwnedServantControls, type OwnedObservation } from './owned-servant-controls.js';
+import { applySkillReadingUpdate, skillReadingChanges, type SkillReadingUpdate } from './skill-reading-update.js';
 import type { Reference } from './recognition-core.js';
 import type { SkillLevel } from './skill-core.js';
 const el = <T extends HTMLElement = HTMLElement>(id: string) => document.getElementById(id) as T;
@@ -131,6 +132,7 @@ const editor = el<HTMLDialogElement>('rowEditor');
 const settings = el<HTMLDialogElement>('preferences');
 const stockUpdateDialog = el<HTMLDialogElement>('stockUpdateDialog');
 const stockUpdateFiles = el<HTMLInputElement>('stockUpdateFiles');
+const skillUpdateDialog = el<HTMLDialogElement>('skillUpdateDialog');
 const goalSearch = el<HTMLInputElement>('goalSearch');
 const goalClass = el<HTMLSelectElement>('goalClass');
 const servantCandidateLabel = (id: string) => servantSearch.entry(id)?.label ?? `${unknownServantClass} No.${id}`;
@@ -190,8 +192,9 @@ function enqueueSave(write: () => Promise<void>) {
     setStatus('saveStatus', '自動保存できませんでした。設定から計画を保存できます。', true); });
   return current;
 }
-function writePlan(snapshot: Plan, resetVerified?: (previous: unknown) => unknown, history: StockUpdateHistory = stockUpdates) {
-  return saveWorkflow(snapshot, learning, resetVerified, savedScope, [...clearedSkillSlots], history);
+function writePlan(snapshot: Plan, resetVerified?: (previous: unknown) => unknown, history: StockUpdateHistory = stockUpdates,
+  clearedSlots: ReadonlySet<string> = clearedSkillSlots) {
+  return saveWorkflow(snapshot, learning, resetVerified, savedScope, [...clearedSlots], history);
 }
 function save(clearVerifiedLearning = false) {
   const resetVerified = clearVerifiedLearning ? (previous: unknown) => keepFaceLearning(loadLearning(previous)) : undefined;
@@ -1121,6 +1124,130 @@ function blocksSkillCalculation(mode: SkillMode, candidates: readonly number[] |
   return candidates?.includes(8) && (candidates.includes(6) || candidates.includes(mode === 'normal' ? 9 : 5));
 }
 
+function skillUpdateReading(row: Reading): SkillReadingUpdate | undefined {
+  const code = recognizedCode(row);
+  if (row.screen === 'items' || !code || removedServants.has(code)) return;
+  return {code, mode: modeOf(row), source: row.key,
+    levels: row.values.map((value, slot) => row.levelCandidates?.[slot]?.length ? null : value)};
+}
+
+function needsSkillUpdateNameConfirmation(row: Reading) {
+  return !row.verified && !row.nameVerified && (row.screen === 'items' || !row.exactReference);
+}
+
+function skillUpdateOptions(plan: OwnedPlan, reading: SkillReadingUpdate) {
+  const owned = plan.ownedGroups?.[reading.code];
+  const options = owned ? owned.copies.map(({id}, index) => ({id, label: `${index + 1}騎目`})) : [{id: '', label: ''}];
+  return options.filter(({id}) => skillReadingChanges(plan, reading, id || undefined).length);
+}
+
+function canUpdateSkillReading(row: Reading) {
+  const reading = skillUpdateReading(row);
+  return !!reading && !!skillUpdateOptions(plan, reading).length;
+}
+
+function showSkillUpdate(rows: Reading[]) {
+  if (intake || calculating || skillUpdateDialog.open) return;
+  const images = rows.filter(canUpdateSkillReading);
+  if (!images.length) return;
+  const fields = el('skillUpdateFields'), changesHost = el('skillUpdateChanges');
+  const close = el<HTMLButtonElement>('closeSkillUpdate'), saveButton = el<HTMLButtonElement>('saveSkillUpdate');
+  const form = el<HTMLFormElement>('skillUpdateForm');
+  const image = node('select'), copy = node('select');
+  const confirmName = node('input');
+  confirmName.type = 'checkbox';
+  const nameConfirmation = node('label', '', 'filter-check');
+  nameConfirmation.append(confirmName, '画像のサーヴァント名を確認しました');
+  const code = recognizedCode(images[0]);
+  const owned = plan.ownedGroups?.[code];
+  const imagePosition = (row: Reading) => row.row < 0 ? '手入力' : `${row.row + 1}行 ${row.column + 1}列`;
+  image.append(new Option('選んでください', ''), ...images.map((row, index) =>
+    new Option(`${modeLabel[modeOf(row)]}　${row.source} ${imagePosition(row)}`, String(index))));
+  if (images.length === 1) image.value = '0';
+  const copyField = labelled('反映先の個体', copy);
+  fields.replaceChildren(labelled('スクショ', image), nameConfirmation, ...(owned ? [copyField] : []));
+  el('skillUpdateName').textContent = nameOf(code);
+  setStatus('skillUpdateStatus', '');
+  const currentRow = () => image.value === '' ? undefined : images[Number(image.value)];
+  const changes = (reading: SkillReadingUpdate | undefined) => reading?.code === code && (!owned || copy.value) ?
+    skillReadingChanges(plan, reading, copy.value || undefined) : [];
+  const refreshChanges = () => {
+    const row = currentRow(), reading = row && skillUpdateReading(row);
+    const rows = changes(reading);
+    const preview = row && readingThumbnails(row);
+    const formatted = rows.map(({slot, before, after}) => [`${slot + 1}枠`,
+      before === null ? '未入力' : shownSkillLevel(before), shownSkillLevel(after)]);
+    changesHost.replaceChildren(...(preview?.childElementCount ? [preview] : []),
+      ...(formatted.length ? [table(['枠', '保存値', '読取値'], formatted)] : []));
+    nameConfirmation.hidden = !row || !needsSkillUpdateNameConfirmation(row);
+    saveButton.disabled = !rows.length || !nameConfirmation.hidden && !confirmName.checked;
+    return rows;
+  };
+  const refreshCopies = () => {
+    const row = currentRow(), reading = row && skillUpdateReading(row);
+    const options = reading?.code === code ? skillUpdateOptions(plan, reading) : [];
+    const applicable = new Set(options.map(({id}) => id));
+    copy.replaceChildren(new Option('選んでください', ''), ...(owned && reading?.code === code ?
+      owned.copies.map(({id}, index) => {
+        const option = new Option(`${index + 1}騎目`, id);
+        option.disabled = !applicable.has(id);
+        return option;
+      }) : []));
+    copy.disabled = !options.length;
+    if (owned?.copies.length === 1 && options.length === 1) copy.value = options[0].id;
+    return refreshChanges();
+  };
+  // Keep the confirmed preview stable while background recognition completes.
+  let displayed = refreshCopies();
+  image.onchange = () => { confirmName.checked = false; setStatus('skillUpdateStatus', ''); displayed = refreshCopies(); };
+  copy.onchange = () => { setStatus('skillUpdateStatus', ''); displayed = refreshChanges(); };
+  confirmName.onchange = () => { displayed = refreshChanges(); };
+  form.onsubmit = async event => {
+    event.preventDefault();
+    const row = currentRow();
+    if (!row || saveButton.disabled || !displayed.length) return;
+    const originalPlan = plan, copyId = copy.value || undefined, expected = displayed;
+    const nameConfirmed = confirmName.checked;
+    const mismatch = '読み取り結果または保存値が変わりました。内容を確認してください。';
+    close.disabled = saveButton.disabled = image.disabled = copy.disabled = confirmName.disabled = true;
+    setStatus('skillUpdateStatus', '保存中…');
+    try {
+      await enqueueSave(async () => {
+        const reading = skillUpdateReading(row);
+        if (plan !== originalPlan || reading?.code !== code || !allRows().includes(row) ||
+          needsSkillUpdateNameConfirmation(row) && !nameConfirmed ||
+          JSON.stringify(skillReadingChanges(plan, reading, copyId)) !== JSON.stringify(expected)) throw new Error(mismatch);
+        const draft = structuredClone(plan);
+        applySkillReadingUpdate(draft, reading, copyId);
+        const cleared = expected.map(({slot}) => skillSlotKey(reading.code, reading.mode, slot));
+        const nextClearedSlots = new Set(clearedSkillSlots);
+        if (!copyId) cleared.forEach(key => nextClearedSlots.delete(key));
+        await writePlan(draft, undefined, stockUpdates, nextClearedSlots);
+        if (plan !== originalPlan) return;
+        applySkillReadingUpdate(plan, reading, copyId);
+        if (!copyId) cleared.forEach(key => clearedSkillSlots.delete(key));
+        invalidateCalculation('現在レベルを更新しました。もう一度計算してください。');
+      });
+      skillUpdateDialog.close();
+      if (view === 'review') {
+        renderReview();
+        setStatus('reviewStatus', `${expected.length}枠の現在レベルを保存しました。`);
+        el('quickCalculate').focus({preventScroll:true});
+      } else if (view === 'goals') {
+        renderGoals();
+        el('calculate').focus({preventScroll:true});
+      }
+    } catch (error) {
+      setStatus('skillUpdateStatus', `現在レベルを保存できませんでした。${errorText(error)}`, true);
+      displayed = refreshChanges();
+    } finally {
+      close.disabled = image.disabled = confirmName.disabled = false;
+      copy.disabled = copy.options.length <= 1;
+    }
+  };
+  skillUpdateDialog.showModal();
+}
+
 function reviewEntries(kind: ReviewKind, rows: Reading[]) {
   const items = kind === 'items', stats = kind === 'normal' || kind === 'append';
   const name = (id: string) => items ? materials.get(id) : servantSearch.entry(id)?.label;
@@ -1268,7 +1395,9 @@ function renderReview() {
     operations.append(editButton);
     const owned = items ? undefined : plan.ownedGroups?.[code];
     const linkedCopy = owned?.copies.find(copy => (modeOf(row) === 'normal' ? copy.normalSource : copy.appendSource) === row.key);
-    if (owned) operations.append(button('所持個体を確認', () => {
+    const updateImages = !items ? batch.filter(canUpdateSkillReading) : [];
+    if (updateImages.length) operations.append(button('現在レベルを更新', () => showSkillUpdate(updateImages), 'quiet review-skill-update'));
+    else if (owned) operations.append(button('所持個体を確認', () => {
       selected = code;
       if (!goalMatches(code)) resetGoalFilters();
       showView('goals');
@@ -1639,6 +1768,10 @@ function renderGoals() {
     };
     showDifferences();
     group.append(notes);
+    const updateButton = button('画像の値で空欄を埋める', () => showSkillUpdate(observed), 'quiet');
+    const refreshUpdateButton = () => { updateButton.hidden = !observed.some(canUpdateSkillReading); };
+    refreshUpdateButton();
+    if (observed.length) group.append(updateButton);
     const head = node('div', '', 'skill-row head');
     head.append(node('span', '枠'), node('span', '現在'), node('span', owned ? '共通の目標' : '目標'));
     group.append(head);
@@ -1656,6 +1789,7 @@ function renderGoals() {
         if (current.value === '') clearedSkillSlots.add(key);
         else clearedSkillSlots.delete(key);
         showDifferences();
+        refreshUpdateButton();
         dirty();
       };
       goal.onchange = () => {
@@ -2313,6 +2447,8 @@ on('drop', 'dragleave', () => el('drop').classList.remove('is-dragging'));
 on('drop', 'drop', event => { event.preventDefault(); el('drop').classList.remove('is-dragging'); void importFiles([...(event as DragEvent).dataTransfer?.files ?? []], false); });
 on('editForm', 'submit', event => editorSubmit?.(event as SubmitEvent));
 on('closeEditor', 'click', () => editor.close());
+on('closeSkillUpdate', 'click', () => skillUpdateDialog.close());
+on('skillUpdateDialog', 'cancel', event => { if (el<HTMLButtonElement>('closeSkillUpdate').disabled) event.preventDefault(); });
 on('goalSearch', 'input', renderGoals);
 on('goalClass', 'change', renderGoals);
 on('clearGoalFilters', 'click', () => { resetGoalFilters(); renderGoals(); goalSearch.focus(); });

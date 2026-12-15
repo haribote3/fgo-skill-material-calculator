@@ -142,6 +142,16 @@
     </div>
     <div id="stockUpdateDialogMount"></div>
   </dialog>
+  <dialog id="skillUpdateDialog" aria-labelledby="skillUpdateTitle">
+    <form id="skillUpdateForm">
+      <div class="dialog-head"><h2 id="skillUpdateTitle">現在レベルを更新</h2><button id="closeSkillUpdate" class="quiet" type="button">閉じる</button></div>
+      <p id="skillUpdateName"></p>
+      <div id="skillUpdateFields"></div>
+      <div id="skillUpdateChanges"></div>
+      <p id="skillUpdateStatus" class="status" role="status"></p>
+      <div class="row-actions"><button id="saveSkillUpdate" type="submit">更新して保存</button></div>
+    </form>
+  </dialog>
   <dialog id="rowEditor" aria-labelledby="editorTitle">
     <form id="editForm">
       <div class="dialog-head"><h2 id="editorTitle">認識結果を修正</h2><button id="closeEditor" class="quiet" type="button">閉じる</button></div>

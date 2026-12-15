@@ -66,8 +66,14 @@
             <div class="row-actions">
               <label><input data-audit="show-read" type="checkbox">元の読み取り結果を表示</label>
               <button data-audit="retry" type="button" class="quiet">この画面として読み直す</button>
+              <button data-audit="compare-calculator" type="button" class="quiet" hidden>本体方式と比較</button>
               <button data-audit="append-diagnostics" type="button" class="quiet" hidden>アペンド数字の診断JSONを保存</button>
               <button data-audit="stock-diagnostics" type="button" class="quiet" hidden>素材所持数の診断JSONを保存</button>
+            </div>
+            <div data-audit="calculator-comparison" class="audit-calculator-comparison" hidden>
+              <p>既定の数字見本で判定するため、本体の学習・保存状態によって値は変わります。</p>
+              <p data-audit="calculator-comparison-status" class="status" role="status"></p>
+              <div data-audit="calculator-comparison-table"></div>
             </div>
           </details>
           <details class="audit-original"><summary>画像全体を見る</summary><img alt="" loading="lazy" decoding="async"></details>
