@@ -179,11 +179,12 @@ test('maxed normal and append enhancement cards compensate for a dark overlay wh
   const face = ref('5', ATLAS_PILOT_VARIANT_PREFIX+'5', bright);
   const pending = [{screen:'normal',values:[10,10,10]}, {screen:'normal',values:[10,10,9]},
     {screen:'append',values:[10,10,10,10,10]}, {screen:'append',values:[10,10,10,10,null]},
-    {screen:'append',values:[10,10,10,10,1]}, {screen:'exchange',values:[10,10,10,10,10]}]
+    {screen:'append',values:[10,10,10,10,1]}, {screen:'exchange',values:[10,10,10,10,10]},
+    {screen:'append',values:[10,10,10,10,10],recoveredAppendLevels:true}]
     .map(row => ({...row, code:'', verified:false, portrait}));
   const result = runReviewWork({learning:emptyLearning(), verified:emptyLearning(), edits:[], pending,
     servantNamesOnly:true, atlasFaces:[face]});
-  assert.deepEqual(result.pending.map(row => row.suggestedCode), ['5', undefined, '5', undefined, undefined, undefined]);
+  assert.deepEqual(result.pending.map(row => row.suggestedCode), ['5', undefined, '5', undefined, undefined, undefined, undefined]);
   assert.deepEqual(result.pending[0].portrait.centered.rgb, dim.rgb);
   assert.deepEqual(result.pending[2].values, [10,10,10,10,10]);
 });

@@ -3,7 +3,7 @@ import test from 'node:test';
 import {appendAngularTemplates, appendDigitTemplates} from '../dist/append-digit-templates.js';
 import {emptyLearning, suggestReading} from '../dist/workflow-images.js';
 import {
-  addOutlineExamples, emptyOutlinePack, hasNormalNineTail, recheckNormalEightOrNine, trainOutlinedRow, suggestOutlinedRow,
+  addOutlineExamples, emptyOutlinePack, hasNormalNineTail, readsMaxedAppendRow, recheckNormalEightOrNine, trainOutlinedRow, suggestOutlinedRow,
   validateOutlinePack, outlinedPixels, emptyOutlineCoins, suggestOutlinedCoins, validateOutlineCoins, addOutlinedCoins, trainOutlinedCoins,
 } from '../dist/outlined-numbers.js';
 
@@ -44,6 +44,22 @@ test('right-aligned mixed-width slots can be learned and matched despite small s
   assert.deepEqual(suggestOutlinedRow(mask(levels, 1, -1), 'normal', pack.examples), levels);
   assert.deepEqual(suggestOutlinedRow(mask([]), 'normal', pack.examples), [null, null, null]);
   assert.throws(() => validateOutlinePack(pack, 'append'), /画面種別/);
+});
+
+test('strict append recovery requires slashes between the tens independently of the zero walls', () => {
+  const tens = appendAngularTemplates.filter(example => example.level === 10);
+  const width = 122, height = 134, baseline = 91, pitch = 21;
+  const outline = {width,height,white:new Uint8Array(width * height),gold:new Uint8Array(width * height)};
+  const centers = Array.from({length:5}, (_, slot) => 110 - (4 - slot) * pitch);
+  const mark = (x, y) => { outline.white[y * width + Math.round(x)] = 1; };
+  for (const x of centers) for (const [i, pixel] of tens[0].pixels.entries()) {
+    if (pixel) mark(x - 14 + i % 20, baseline - 6 + Math.floor(i / 20));
+  }
+  assert.equal(readsMaxedAppendRow(outline, tens, true), false);
+  for (const [i, center] of centers.slice(1).entries()) {
+    for (let dy = -3; dy <= 3; dy++) mark(center - pitch / 2 - 4 - dy * .53, baseline + dy);
+    assert.equal(readsMaxedAppendRow(outline, tens, true), i === 3);
+  }
 });
 
 test('normal skill alignment can recheck a high row with matching digits and separators', () => {

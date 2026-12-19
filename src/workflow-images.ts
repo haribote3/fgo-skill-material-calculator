@@ -11,6 +11,7 @@ import { materialIconFeatures, type MaterialIconFeatures } from './atlas-materia
 import { slotCount, type SkillMode } from './workflow-data.js';
 import type { SkillLevel } from './skill-core.js';
 type SkillScreen = Exclude<Screen, 'items'>;
+type AppendRowRecovery = 'outline' | 'brightened' | 'source';
 export type Reading = {
   key: string;
   source: string;
@@ -51,7 +52,12 @@ export type Reading = {
   atlasClosest?: string;
   outline?: Outline;
   outlineScreen?: SkillScreen;
-  appendTrace?: {sourceCard: Rect; passes: {layout: SkillScreen; templateCount: number; slots: AppendDigitTrace[]}[]};
+  recoveredAppendLevels?: boolean;
+  appendTrace?: {
+    sourceCard: Rect;
+    passes: {layout: SkillScreen; templateCount: number; slots: AppendDigitTrace[]}[];
+    maxed?: {before: (SkillLevel | null)[]; competing: boolean; darkPortrait: boolean; recovery: AppendRowRecovery | null};
+  };
   readLevels?: (SkillLevel | null)[];
   levelCandidates?: (SkillLevel[] | null)[];
   portraitPreview?: string;
@@ -317,7 +323,7 @@ export function restorePortraitBrightness(portrait: PortraitFeatures): PortraitF
     alignedRegions:portrait.alignedRegions?.map(brighten)};
 }
 export function portraitForAtlas(row: Exclude<Reading, {screen: 'items'}>, portrait: PortraitFeatures) {
-  if (row.screen === 'exchange') return portrait;
+  if (row.screen === 'exchange' || row.recoveredAppendLevels) return portrait;
   const levels = row.readLevels ?? row.values;
   if (levels.length !== slotCount[row.screen] || levels.some(value => value !== 10)) return portrait;
   if (!darkSkillPortrait(portrait)) return portrait;
@@ -805,15 +811,29 @@ export async function inspectScreenshot(file: File, sha: string, pack: Learning,
         suggestReading(reading, pack, false, digitCrop, digitMode,
           digitMode && screen === 'normal' ? () => outlinedPixels(pixels, w, h, true, true) : undefined,
           digitMode === 'calculator' && scaledUp);
-        if (reading.screen === 'append' && reading.outline && reading.values.includes(null) &&
-            reading.values.every(value => value === null || value === 10) && !reading.levelCandidates?.some(Boolean)) {
-          const readMaxed = readsMaxedAppendRow(reading.outline, appendSkillExamples) ||
-            darkSkillPortrait(portrait) && readsMaxedAppendRow(brightenedAppendOutline(pixels, w, h), appendSkillExamples);
-          if (readMaxed) {
+        if (reading.screen === 'append' && reading.outline && reading.values.some(value => value !== 10)) {
+          const competing = reading.values.some(value => value !== null && value !== 10) || !!reading.levelCandidates?.some(Boolean);
+          const darkPortrait = darkSkillPortrait(portrait);
+          let recovery: AppendRowRecovery | null = null;
+          if (!competing || darkPortrait) {
+            const matches = (outline: Outline, strict: boolean) => readsMaxedAppendRow(outline, appendSkillExamples, strict);
+            if (matches(reading.outline, competing)) recovery = 'outline';
+            else if (matches(brightenedAppendOutline(pixels, w, h), competing || !darkPortrait)) recovery = 'brightened';
+            else if (darkPortrait) {
+              // Sample directly from the source for a second view of faint white strokes.
+              const direct = crop(bitmap, sourceCard, w, h).getContext('2d')!.getImageData(0, 0, w, h).data;
+              if ([2, 3].some(gain => matches(brightenedAppendOutline(direct, w, h, gain), true))) recovery = 'source';
+            }
+          }
+          if (reading.appendTrace) reading.appendTrace.maxed = {before: [...reading.values], competing, darkPortrait, recovery};
+          if (recovery) {
             const levels = reading.values.map(() => 10 as const);
             reading.values = reading.readLevels = levels;
+            reading.levelCandidates = levels.map(() => null);
             reading.outlineScreen = 'append';
-            suggestServantIdentity(reading, pack);
+            // These additional digit checks must not change the face-matching path used for this card.
+            reading.recoveredAppendLevels = competing || recovery === 'source' || recovery === 'brightened' && !darkPortrait;
+            if (!reading.code && !reading.suggestedCode) suggestServantIdentity(reading, pack);
           }
         }
         const candidates = reading.levelCandidates;

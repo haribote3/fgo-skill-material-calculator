@@ -1493,33 +1493,41 @@ try:
             canvas.width=W; canvas.height=H;
             const ctx=canvas.getContext('2d');
             ctx.fillStyle='#132c63'; ctx.fillRect(0,0,W,H);
-            for (let column=0;column<cols;column++) {
+            for (const top of [190,336]) for (let column=0;column<cols;column++) {
                 const left=Math.floor(x+dx*column);
-                ctx.fillStyle='#a9a4de'; ctx.fillRect(left,190,w,130);
-                ctx.fillStyle='#172039'; ctx.fillRect(left+4,198,w-8,114);
-                ctx.fillStyle='#d9a45d'; ctx.fillRect(left+23,226,32,18);
-                ctx.fillStyle='#459afa'; ctx.fillRect(left+62,235,27,16);
+                ctx.fillStyle='#a9a4de'; ctx.fillRect(left,top,w,130);
+                ctx.fillStyle='#172039'; ctx.fillRect(left+4,top+8,w-8,114);
+                ctx.fillStyle='#d9a45d'; ctx.fillRect(left+23,top+36,32,18);
+                ctx.fillStyle='#459afa'; ctx.fillRect(left+62,top+45,27,16);
             }
             const {cells}=detectScreenLayout(ctx.getImageData(0,0,W,H).data,'append');
             const ten=appendAngularTemplates.find(example=>example.level===10).pixels;
             const commonTen=appendDigitTemplates.find(example=>example.level===10).pixels;
             const one=appendAngularTemplates.find(example=>example.level===1).pixels;
-            for (const {card,column} of cells) {
+            for (const {card,row,column} of cells) {
                 const patch=document.createElement('canvas');
                 patch.width=w; patch.height=h;
                 const digits=patch.getContext('2d');
-                const scale=column===6?.85:column===7?.92:1;
-                const baseline=column===6?88:column===7?94:91;
-                const pitch=column===4?27.5:column===5?18.5:column===6?21.5:column===7?22.5:24;
+                const scale=row===1 || column===6?.85:column===7?.92:1;
+                const baseline=row===1 ? column===2?96:91 : column===6?88:column===7?94:91;
+                const pitch=row===1 ? 21.5 : column===4?27.5:column===5?18.5:column===6?21.5:column===7?22.5:24;
+                if (row===1 && column===0) {
+                    // The regular single-digit layout can match colored portrait details in this card.
+                    digits.fillStyle='#ffe344';
+                    for (let slot=1;slot<5;slot++) for (let i=0;i<one.length;i++) if (one[i]) {
+                        digits.fillRect(Math.round(110-slot*18.5)+i%11-5,94+Math.floor(i/11)-6,1,1);
+                    }
+                }
                 for (let slot=0;slot<5;slot++) {
                     const center=110-(4-slot)*pitch;
                     digits.fillStyle='#fff';
                     const separator=center-(column===5?pitch:(pitch+8))/2;
                     if (slot) for (let dy=-3;dy<=3;dy++)
                         digits.fillRect(Math.round(separator-dy*.53),baseline+dy,1,1);
-                    if (column===2 && slot===2) continue;
-                    if (column===5) digits.fillStyle='#ffe341';
-                    const mask=column===5?one:column===7?commonTen:ten, width=column===5?11:20;
+                    if (row===0 && column===2 && slot===2 || row===1 && column>=4) continue;
+                    const isOne=row===0 && column===5 || row===1 && column===3 && slot===2;
+                    if (isOne) digits.fillStyle='#ffe341';
+                    const mask=isOne?one:row===0 && column===7?commonTen:ten, width=isOne?11:20;
                     for (let i=0;i<mask.length;i++) if (mask[i] && !(column===3 && slot===2 && i%width>=9)) {
                         digits.fillRect(Math.round(center+(i%width+6-width)*scale),
                             Math.round(baseline+(Math.floor(i/width)-6)*scale),1,1);
@@ -1527,19 +1535,26 @@ try:
                 }
                 ctx.imageSmoothingEnabled=false;
                 ctx.drawImage(patch,card.x,card.y,card.w,card.h);
-                if (column!==1 && column!==5) {
-                    ctx.fillStyle='rgba(0,0,0,.48)';
+                if (row===1 || column!==1 && column!==5) {
+                    const shade=row===0?.48:[.38,.59,.72,.52][column]??.48;
+                    ctx.fillStyle=`rgba(0,0,0,${shade})`;
                     ctx.fillRect(card.x+4,card.y+4,card.w-8,card.h-8);
+                }
+                if (row===1 && column===1) {
+                    ctx.fillStyle='#979388';
+                    ctx.fillRect(card.x+7,card.y+18,card.w-14,55);
                 }
             }
             const file=new File([await new Promise(resolve=>canvas.toBlob(resolve))],'dimmed-append-row.png');
             const isMaxed=row=>row.values.join(',')==='10,10,10,10,10';
             for (const flags of [{recoverSkillDigits:true},{recheckSkillDigits:true}]) {
-                const capture=await inspectScreenshot(file,'a'.repeat(64),emptyLearning(),undefined,true,flags);
-                if (capture.screen!=='append' || capture.rows.length!==8 ||
+                const capture=await inspectScreenshot(file,'a'.repeat(64),emptyLearning(),undefined,true,{...flags,traceAppend:true});
+                if (capture.screen!=='append' || capture.rows.length!==16 ||
                     ![0,1,6,7].every(index=>isMaxed(capture.rows[index])) ||
-                    capture.rows.slice(2,5).some(isMaxed) || capture.rows[5].values.join(',')!=='1,1,1,1,1') {
-                    throw new Error(JSON.stringify(capture.rows.map(row=>row.values)));
+                    capture.rows.slice(2,5).some(isMaxed) || capture.rows[5].values.join(',')!=='1,1,1,1,1' ||
+                    !capture.rows.slice(8,11).every(isMaxed) || capture.rows.slice(11).some(isMaxed) ||
+                    !capture.rows[8].appendTrace.maxed?.competing || capture.rows[8].levelCandidates.some(Boolean)) {
+                    throw new Error(JSON.stringify(capture.rows.map(row=>[row.values,row.appendTrace.maxed])));
                 }
             }
             return true;

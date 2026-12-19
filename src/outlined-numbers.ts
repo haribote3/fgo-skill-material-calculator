@@ -311,7 +311,23 @@ function visibleSmallTen(outline: Outline, x: number, y: number, scale: number) 
   return false;
 }
 
-function fitsMaxedAppendRow(outline: Outline, examples: OutlineExample[], scale: number) {
+function independentAppendSlash(outline: Outline, left: number, right: number, y: number, scale: number) {
+  // A zero's right wall lies near the slash. Count slanted ink only in the space between the digits.
+  const afterZero = left + Math.round(3 * scale), beforeOne = right - Math.round(12 * scale);
+  return [-2, -1, 0, 1, 2].some(shift => {
+    const columns = new Set<number>();
+    let matchingRows = 0;
+    for (let dy = -3; dy <= 3; dy++) {
+      const x = Math.round((left + right) / 2 - 4 + shift - dy * .53);
+      const hits = [x, x + 1].filter(xx => xx > afterZero && xx < beforeOne && point(outline, outline.white, xx, y + dy));
+      if (hits.length) matchingRows++;
+      for (const hit of hits) columns.add(hit);
+    }
+    return matchingRows >= 4 && columns.size >= 3;
+  });
+}
+
+function fitsMaxedAppendRow(outline: Outline, examples: OutlineExample[], scale: number, requireClosedZeros: boolean) {
   const width = 20, height = 13, left = 14, top = 6;
   const offset = (v: number) => Math.round(v * scale);
   const small = scale < 1;
@@ -335,30 +351,41 @@ function fitsMaxedAppendRow(outline: Outline, examples: OutlineExample[], scale:
     const pixels = packedStrip(outline, x, y, 10);
     if (bounds) for (let i = 0; i < pixels.length; i++) pixels[i] &= bounds[i];
     const found = templates.some(example => outlineDistance(pixels, example, small ? undefined : tenCenter) <= .39) &&
-      (small ? visibleSmallTen(outline, x, y, scale) : visibleTen(outline, x, y));
+      (small || requireClosedZeros ? visibleSmallTen(outline, x, y, scale) : visibleTen(outline, x, y));
     matches.set(position, found);
     return found;
   };
-  // Weak card borders can shift the crop. All five glyphs must share one baseline.
-  for (let y = baseline - 5; y <= baseline + 4; y++) for (let dx = -3; dx <= 3; dx++) {
+  // The stricter check can search farther when a faint card border shifted the crop.
+  const shiftLimit = requireClosedZeros ? 6 : 3;
+  const firstBaseline = baseline - (requireClosedZeros ? 7 : 5);
+  const lastBaseline = baseline + (requireClosedZeros ? 7 : 4);
+  const minPitch = requireClosedZeros ? 19 : 20;
+  const maxPitch = requireClosedZeros ? 25 : 24;
+  for (let y = firstBaseline; y <= lastBaseline; y++) for (let dx = -shiftLimit; dx <= shiftLimit; dx++) {
     const right = outline.width - rightInset + dx;
     if (!matchesTen(right, y)) continue;
-    for (let pitch = 20; pitch <= 24; pitch += .5) {
+    for (let pitch = minPitch; pitch <= maxPitch; pitch += .5) {
       const positions = Array.from({length: slots}, (_, index) => Math.round(right - index * pitch));
-      if (positions.every(x => matchesTen(x, y)) && positions.slice(1).every((x, index) =>
-        [-2, -1, 0, 1, 2].some(shift => slash(outline, (x + positions[index]) / 2 - 4 + shift, y) >= 4 / 7))) return true;
+      if (!positions.every(x => matchesTen(x, y))) continue;
+      const separators = positions.slice(1).every((left, index) => {
+        const right = positions[index];
+        return requireClosedZeros ? independentAppendSlash(outline, left, right, y, scale) :
+          [-2, -1, 0, 1, 2].some(shift => slash(outline, (left + right) / 2 - 4 + shift, y) >= 4 / 7);
+      });
+      if (separators) return true;
     }
   }
   return false;
 }
 
-export function readsMaxedAppendRow(outline: Outline, examples: OutlineExample[]): boolean {
+export function readsMaxedAppendRow(outline: Outline, examples: OutlineExample[], requireClosedZeros = false): boolean {
   const tens = examples.filter(example => example.level === 10);
-  return !!tens.length && outline.white.some(Boolean) && [1, .95, .90, .85, .80].some(scale => fitsMaxedAppendRow(outline, tens, scale));
+  return !!tens.length && outline.white.some(Boolean) &&
+    [1, .95, .90, .85, .80].some(scale => fitsMaxedAppendRow(outline, tens, scale, requireClosedZeros));
 }
 
-export function brightenedAppendOutline(rgba: Uint8ClampedArray, width: number, height: number): Outline {
-  return outlinedPixels(rgba.map(value => value * 2), width, height, false, true, true);
+export function brightenedAppendOutline(rgba: Uint8ClampedArray, width: number, height: number, gain = 2): Outline {
+  return outlinedPixels(rgba.map(value => value * gain), width, height, false, true, true);
 }
 
 function skillDigitLoops({data, width, height}: ImageData, contrast: number, white = false) {
