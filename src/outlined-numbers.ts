@@ -257,6 +257,37 @@ function visibleAppendOne(outline: Outline, x: number, y: number) {
   });
 }
 
+export function readsAppendOneRow(outline: Outline, examples: OutlineExample[], rgba: Uint8ClampedArray) {
+  const ones = examples.filter(({level}) => level === 1).map(({pixels}) => packPixels(pixels));
+  if (!ones.length) return false;
+  const {slots, rightInset, baseline, pitch} = profiles.append;
+  const {width, height} = outline;
+  const gold = outline.gold.slice();
+  // On pale blue or white art, a gold digit can be distinct in color even at a similar brightness.
+  const chroma = (i: number) => rgba[4 * i] - rgba[4 * i + 2];
+  for (let y = baseline - 11; y <= baseline + 10 && y < height; y++) for (let x = 4; x < width - 4; x++) {
+    const i = y * width + x;
+    const color = chroma(i);
+    if (gold[i] || rgba[4 * i] < 149 || rgba[4 * i + 1] < 129 || color < 55) continue;
+    const left = Math.min(chroma(i - 1), chroma(i - 2), chroma(i - 3));
+    const right = Math.min(chroma(i + 1), chroma(i + 2), chroma(i + 3));
+    if (color - Math.max(left, right) >= 55) gold[i] = 1;
+  }
+  const digits = {...outline, gold};
+  for (let y = baseline - 5; y <= baseline + 4; y++) for (let dx = -4; dx <= 4; dx++) {
+    const right = outline.width - rightInset + dx;
+    const positions = Array.from({length: slots}, (_, slot) => Math.round(right - slot * pitch));
+    if (!positions.every(x => {
+      if (!visibleAppendOne(digits, x, y)) return false;
+      const mask = packedStrip(digits, x, y, 1);
+      return ones.some(example => outlineDistance(mask, example, goldCenter) <= .42);
+    })) continue;
+    if (positions.slice(1).every((left, index) =>
+      [-1, 0, 1].some(shift => slash(outline, (left + positions[index]) / 2 + shift, y) >= 4 / 7))) return true;
+  }
+  return false;
+}
+
 function visibleTen(outline: Outline, x: number, y: number) {
   return [-1, 0, 1].some(shift => {
     const {pixels, width} = strip(outline, x + shift, y, 10);
@@ -361,18 +392,25 @@ function fitsMaxedAppendRow(outline: Outline, examples: OutlineExample[], scale:
   const lastBaseline = baseline + (requireClosedZeros ? 7 : 4);
   const minPitch = requireClosedZeros ? 19 : 20;
   const maxPitch = requireClosedZeros ? 25 : 24;
+  const offsets = requireClosedZeros ? [0, -1, 1] : [0];
   for (let y = firstBaseline; y <= lastBaseline; y++) for (let dx = -shiftLimit; dx <= shiftLimit; dx++) {
     const right = outline.width - rightInset + dx;
     if (!matchesTen(right, y)) continue;
     for (let pitch = minPitch; pitch <= maxPitch; pitch += .5) {
-      const positions = Array.from({length: slots}, (_, index) => Math.round(right - index * pitch));
-      if (!positions.every(x => matchesTen(x, y))) continue;
-      const separators = positions.slice(1).every((left, index) => {
-        const right = positions[index];
-        return requireClosedZeros ? independentAppendSlash(outline, left, right, y, scale) :
-          [-2, -1, 0, 1, 2].some(shift => slash(outline, (left + right) / 2 - 4 + shift, y) >= 4 / 7);
-      });
-      if (separators) return true;
+      // Fractional resampling can move one numeral a pixel relative to its neighbors.
+      // Require a connected row with a separate slash between each pair of matched numerals.
+      let aligned = [{x: right, y}];
+      for (let slot = 1; slot < slots && aligned.length; slot++) {
+        const center = Math.round(right - slot * pitch);
+        const candidates = offsets.flatMap(dx => offsets.map(dy => ({x: center + dx, y: y + dy})));
+        const preceding = aligned;
+        aligned = candidates.filter(left => matchesTen(left.x, left.y) && preceding.some(right => {
+          if (requireClosedZeros) return right.x - left.x >= 19 && Math.abs(right.y - left.y) <= 1 &&
+            independentAppendSlash(outline, left.x, right.x, Math.round((left.y + right.y) / 2), scale);
+          return [-2, -1, 0, 1, 2].some(shift => slash(outline, (left.x + right.x) / 2 - 4 + shift, y) >= 4 / 7);
+        }));
+      }
+      if (aligned.length) return true;
     }
   }
   return false;

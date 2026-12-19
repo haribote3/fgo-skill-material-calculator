@@ -3,7 +3,7 @@ import { CONFIG, detectScreenLayout, H, W, type Screen } from './layout-core.js'
 import { addLocalReference, imageDigest, localImageFeature } from './local-references.js';
 import { featureDistances, isId, MAX_REFS, validateLibrary, type Feature, type Rect, type Reference } from './recognition-core.js';
 import { alignedPortraitRegions, atlasPortraitRegion, FACE_VARIANT_PREFIX, emptyServantReferences, exchangePortraitRegions, portraitRegion, suggestServant, validateServantReferences, type PortraitFeatures } from './servant-references.js';
-import { addOutlineExamples, brightenedAppendOutline, emptyOutlinePack, hasNormalNineTail, outlinedPixels, readsMaxedAppendRow, recheckNormalEightOrNine, suggestOutlinedRow, trainOutlinedRow, validateOutlinePack, type AppendDigitTrace, type Outline, type OutlinePack } from './outlined-numbers.js';
+import { addOutlineExamples, brightenedAppendOutline, emptyOutlinePack, hasNormalNineTail, outlinedPixels, readsAppendOneRow, readsMaxedAppendRow, recheckNormalEightOrNine, suggestOutlinedRow, trainOutlinedRow, validateOutlinePack, type AppendDigitTrace, type Outline, type OutlinePack } from './outlined-numbers.js';
 import { emptyTemplates, extractCountGlyphs, MAX_COUNT_TEMPLATES, mergeTemplates, recognizeCount, templateCoverage, trainCount, validateTemplates, type Glyph, type TemplatePack } from './count-core.js';
 import { itemCountTemplates } from './item-count-templates.js';
 import { numberGlyphAlternatives, type NumberSegmentation } from './item-number.js';
@@ -811,6 +811,13 @@ export async function inspectScreenshot(file: File, sha: string, pack: Learning,
         suggestReading(reading, pack, false, digitCrop, digitMode,
           digitMode && screen === 'normal' ? () => outlinedPixels(pixels, w, h, true, true) : undefined,
           digitMode === 'calculator' && scaledUp);
+        if (reading.screen === 'append' && reading.outline && reading.values.some(level => level !== 1) &&
+            reading.values.every(level => level === null || level === 1 || level === 10) &&
+            readsAppendOneRow(reading.outline, appendSkillExamples, pixels)) {
+          reading.values = reading.readLevels = reading.values.map(() => 1 as const);
+          reading.levelCandidates = reading.values.map(() => null);
+          reading.outlineScreen = 'append';
+        }
         if (reading.screen === 'append' && reading.outline && reading.values.some(value => value !== 10)) {
           const competing = reading.values.some(value => value !== null && value !== 10) || !!reading.levelCandidates?.some(Boolean);
           const darkPortrait = darkSkillPortrait(portrait);

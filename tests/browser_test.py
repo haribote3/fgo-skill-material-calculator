@@ -1508,6 +1508,51 @@ try:
                 const patch=document.createElement('canvas');
                 patch.width=w; patch.height=h;
                 const digits=patch.getContext('2d');
+                if (row===1 && column>=4) {
+                    const bright=column===4;
+                    const mixed=column===5;
+                    const levels=bright?[1,1,1,1,1]:mixed?[10,1,10,1,10]:[10,10,10,10,10];
+                    const pitch=bright||mixed?18.5:21.5;
+                    const base=91;
+                    if (bright) {
+                        const light=digits.createLinearGradient(0,0,w,h);
+                        light.addColorStop(0,'#adcfe3');
+                        light.addColorStop(.54,'#9de1e2');
+                        light.addColorStop(1,'#4d788b');
+                        digits.fillStyle=light;
+                        digits.fillRect(4,4,w-8,h-8);
+                    }
+                    let center=110;
+                    for (let slot=levels.length-1;slot>=0;slot--) {
+                        const level=levels[slot];
+                        const step=pitch+(mixed&&level===10?9:0);
+                        const shift=bright||mixed?0:[0,1,-1,1,0][slot];
+                        const verticalShift=bright||mixed?0:[0,1,0,-1,0][slot];
+                        const scale=bright||mixed?1:.85;
+                        const paint=(mask,width,skip=()=>false)=>mask.forEach((pixel,i)=>{
+                            if (pixel && !skip(i)) digits.fillRect(Math.round(center+shift+(i%width+6-width)*scale),
+                                Math.round(base+verticalShift+(Math.floor(i/width)-6)*scale),1,1);
+                        });
+                        if (bright && slot%2===0) {
+                            // Highlights behind a gold one can resemble an open, white zero.
+                            digits.fillStyle='#f6ffff';
+                            paint(ten,20,i=>i%20===16 || Math.floor(i/20)===1);
+                        }
+                        if (slot && !(column===7 && slot===2)) {
+                            digits.fillStyle='#fff';
+                            for (let dy=-3;dy<=3;dy++) digits.fillRect(Math.round(center-step+pitch/2-(column>=6?4:0)-dy*.53),base+dy,1,1);
+                        }
+                        digits.fillStyle=level===10?'#fff':'#ffe341';
+                        paint(level===10?ten:one,level===10?20:11);
+                        center-=step;
+                    }
+                    ctx.drawImage(patch,card.x,card.y,card.w,card.h);
+                    if (column>=6) {
+                        ctx.fillStyle='rgba(0,0,0,.48)';
+                        ctx.fillRect(card.x+4,card.y+4,card.w-8,card.h-8);
+                    }
+                    continue;
+                }
                 const scale=row===1 || column===6?.85:column===7?.92:1;
                 const baseline=row===1 ? column===2?96:91 : column===6?88:column===7?94:91;
                 const pitch=row===1 ? 21.5 : column===4?27.5:column===5?18.5:column===6?21.5:column===7?22.5:24;
@@ -1524,7 +1569,7 @@ try:
                     const separator=center-(column===5?pitch:(pitch+8))/2;
                     if (slot) for (let dy=-3;dy<=3;dy++)
                         digits.fillRect(Math.round(separator-dy*.53),baseline+dy,1,1);
-                    if (row===0 && column===2 && slot===2 || row===1 && column>=4) continue;
+                    if (row===0 && column===2 && slot===2) continue;
                     const isOne=row===0 && column===5 || row===1 && column===3 && slot===2;
                     if (isOne) digits.fillStyle='#ffe341';
                     const mask=isOne?one:row===0 && column===7?commonTen:ten, width=isOne?11:20;
@@ -1552,8 +1597,11 @@ try:
                 if (capture.screen!=='append' || capture.rows.length!==16 ||
                     ![0,1,6,7].every(index=>isMaxed(capture.rows[index])) ||
                     capture.rows.slice(2,5).some(isMaxed) || capture.rows[5].values.join(',')!=='1,1,1,1,1' ||
-                    !capture.rows.slice(8,11).every(isMaxed) || capture.rows.slice(11).some(isMaxed) ||
-                    !capture.rows[8].appendTrace.maxed?.competing || capture.rows[8].levelCandidates.some(Boolean)) {
+                    !capture.rows.slice(8,11).every(isMaxed) || isMaxed(capture.rows[11]) ||
+                    !capture.rows[8].appendTrace.maxed?.competing || capture.rows[8].levelCandidates.some(Boolean) ||
+                    capture.rows[12].values.join(',')!=='1,1,1,1,1' || capture.rows[12].levelCandidates.some(Boolean) ||
+                    capture.rows[13].values.join(',')!=='10,1,10,1,10' ||
+                    !isMaxed(capture.rows[14]) || isMaxed(capture.rows[15])) {
                     throw new Error(JSON.stringify(capture.rows.map(row=>[row.values,row.appendTrace.maxed])));
                 }
             }
